@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from PIL import Image, ImageTk
 import cli
+import presets
 from library import DATA, HERE, NAMES, PLATFORMS, PRESETS, connect, export, merge, platform_key, scan, where
 
 class Progress:
@@ -325,11 +326,16 @@ class LibraryWindow:
         d=tk.Toplevel(self.root)
         d.title("Sort into platform folders")
         d.transient(self.root)
-        d.geometry("620x560")
+        d.geometry("620x610")
         body=ttk.Frame(d,padding=14)
         body.pack(fill="both",expand=True)
         ttk.Label(body,text="Copies each file into the folder of the platform it fits.\n"
                   "Your originals are never moved or changed.",justify="left").pack(anchor="w")
+        saved_row=ttk.Frame(body,padding=(0,8,0,2))
+        saved_row.pack(fill="x")
+        ttk.Label(saved_row,text="Saved rules: ").pack(side="left")
+        saved=ttk.Combobox(saved_row,values=sorted(presets.load()),state="readonly",width=22)
+        saved.pack(side="left")
         ticks={}
         for key,(_,shapes) in PLATFORMS.items():
             ticks[key]=tk.BooleanVar(value=key in existing or (not existing and key in ("instagram","facebook","youtube")))
@@ -356,6 +362,36 @@ class LibraryWindow:
             result.delete("1.0","end")
             result.insert("1.0",text)
             result.configure(state="disabled")
+        def use_saved(_=None):
+            p=presets.load().get(saved.get())
+            if not p: return
+            for on in ticks.values(): on.set(False)
+            lines=[]
+            for name,shapes in p["rules"].items():
+                key=platform_key(name)
+                if key and sorted(shapes)==sorted(PLATFORMS[key][1]): ticks[key].set(True)
+                else: lines.append(f"{name} = {', '.join(shapes)}")
+            extra.delete("1.0","end"); extra.insert("1.0","\n".join(lines))
+            kind.current(("video","photo","all").index(p["type"]))
+        def save_saved():
+            name=simpledialog.askstring("Save these rules","Name (for example a client)",parent=d)
+            if not name or not name.strip(): return
+            rules={key:list(PLATFORMS[key][1]) for key,on in ticks.items() if on.get()}
+            for line in extra.get("1.0","end").splitlines():
+                if line.strip():
+                    n,_,s=line.partition("=")
+                    rules[n.strip()]=[x.strip() for x in s.split(",") if x.strip()]
+            try: presets.save(name,rules,("video","photo","all")[kind.current()])
+            except ValueError as exc: show(f"Could not save: {exc}"); return
+            saved.configure(values=sorted(presets.load())); saved.set(name.strip())
+            show(f"Saved as {name.strip()}.")
+        def delete_saved():
+            if saved.get() and presets.delete(saved.get()):
+                show(f"Deleted {saved.get()}.")
+                saved.configure(values=sorted(presets.load())); saved.set("")
+        saved.bind("<<ComboboxSelected>>",use_saved)
+        ttk.Button(saved_row,text="Save these…",command=save_saved).pack(side="left",padx=(8,0))
+        ttk.Button(saved_row,text="Delete",command=delete_saved).pack(side="left",padx=4)
         def args(dry):
             a=["sort",self.folder,"--type",("video","photo","all")[kind.current()]]
             if not skip_dups.get(): a.append("--keep-duplicates")

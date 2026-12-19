@@ -70,7 +70,40 @@ def query(db, a):
         since=a.since, until=a.until, name=a.name)
     return people, clause, args
 
+def presets_cmd(argv):
+    """presets | presets save NAME --rule P=SHAPES [--type T] | presets delete NAME  (no folder needed)"""
+    import presets
+    p = argparse.ArgumentParser(prog="cli.py presets")
+    p.add_argument("action", nargs="?", choices=["list", "save", "delete"], default="list")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--rule", action="append", default=[], metavar="PLATFORM=SHAPES")
+    p.add_argument("--type", dest="kind", choices=["video", "photo", "all"], default="video")
+    a = p.parse_args(argv)
+    if a.action == "list":
+        return out({"file": str(presets.path()), "presets": presets.load()})
+    if not a.name:
+        fail(f"presets {a.action} needs a name.")
+    if a.action == "delete":
+        if not presets.delete(a.name):
+            fail(f"No preset {a.name!r}.")
+        return out({"deleted": a.name})
+    rules = {}
+    for text in a.rule:
+        platform, _, shapes = text.partition("=")
+        shapes = [x.strip() for x in shapes.split(",") if x.strip()]
+        if not all(re.fullmatch(r"\d+(\.\d+)?:[1-9]\d*", x) for x in shapes):
+            fail(f"--rule {text!r}: write it as platform=9:16,4:5")
+        rules[platform] = shapes
+    try:
+        presets.save(a.name, rules, a.kind)
+    except ValueError as exc:
+        fail(str(exc))
+    return out({"saved": a.name, "preset": presets.load()[a.name.strip()]})
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["presets"]:
+        return presets_cmd(argv[1:])
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match"):
@@ -101,6 +134,8 @@ def main(argv=None):
             s.add_argument("--also", action="append", default=[], metavar="PLATFORM=SHAPES",
                            help="add shapes to a platform, e.g. instagram=3:4")
             s.add_argument("--platforms", help="comma list: sort only for these platforms")
+            s.add_argument("--saved", metavar="NAME", help="use a saved preset (see `presets`): its platforms and type; "
+                           "--rule/--also/--type given here still win")
             s.add_argument("--dry-run", action="store_true", help="show where files would go; copy nothing")
             s.add_argument("--keep-duplicates", action="store_true", help="also copy identical duplicate files")
             s.add_argument("--keep-low-quality", action="store_true", help="also copy black or out-of-focus videos")
@@ -128,6 +163,14 @@ def main(argv=None):
         return out({**dict(row), "issues": issues})
 
     if a.cmd == "sort":
+        if a.saved:
+            import presets
+            saved = presets.load().get(a.saved)
+            if not saved:
+                fail(f"No saved preset {a.saved!r}. Run `presets` to list them.")
+            a.rule = [f"{n}={','.join(s)}" for n, s in saved["rules"].items()] + a.rule
+            a.platforms = a.platforms or ",".join(saved["rules"])
+            a.kind = a.kind or saved["type"]
         if not a.watch:
             return sort(folder, a)
         while True:  # each round prints one JSON answer; files still being copied in are left for the next round

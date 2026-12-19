@@ -402,7 +402,7 @@ BLOCKS = [
     ("table", ["Area", "Limit"], [
         ["Testing", "The Windows app was driven from a script on sample clips and its packaged build passed a self-test, but it has not yet been used by a second person on a second computer or on a full 200-video job. Watch mode was tested on the command line and once in the dialog."],
         ["Platform rules", "Only shape is checked. Length, file size and codec limits of each platform are not."],
-        ["Rules", "Rules and the Sort window choices are not saved between runs. A rule change does not move earlier copies."],
+        ["Rules", "Sort rules can be saved under a name (the Saved rules box in the Sort window, or `presets` on the command line) and reused. Window choices that are not saved reset on the next run. A rule change does not move earlier copies."],
         ["Faces", "Faces under about 24 pixels, backs of heads, and brief profile views may be missed. Stylised or AI-made reference photos match poorly. Group numbers can change after a later scan unless named, merged or matched."],
         ["Groups", "A group that mixes two people cannot be split yet."],
         ["Phone photo shapes", "20:9 and 9:20 are in no default platform list; they need an added rule or a crop."],

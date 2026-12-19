@@ -13,7 +13,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "sorter"
 FILES = ["SKILL.md", "pyproject.toml", "uv.lock", ".python-version",
-         "library.py", "cli.py", "edit.py", "app.py", "doctor.py", "test_library.py",
+         "library.py", "cli.py", "edit.py", "app.py", "doctor.py", "presets.py", "test_library.py",
          "models/yunet.onnx", "models/YuNet-LICENSE.md", "models/sface.onnx", "models/SFace-LICENSE"]
 INSTALL = """# Installing media-autofilter on a client computer (Windows)
 

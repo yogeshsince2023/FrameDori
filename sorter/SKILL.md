@@ -124,6 +124,8 @@ Turn chat requests into options:
 | "sort the photos too" | `--type all` (photos and videos together; `--type photo` for photos only; default is videos only) |
 | "include the duplicates" | `--keep-duplicates` |
 | "include the dark / blurry ones" | `--keep-low-quality` |
+| "save these rules for Client A" | `cli.py presets save "Client A" --rule instagram=9:16,4:5 --rule snapchat=9:16 [--type photo]` (also `presets` to list, `presets delete NAME`) |
+| "sort with Client A's rules" | `--saved "Client A"` (its platforms and type; extra `--rule` or `--type` still win) |
 | "keep sorting new files as they arrive" | `--watch 60` (checks every 60 s until stopped; run it in the background; each round prints one JSON answer) |
 
 For more than ~20 files, run `--dry-run` first and show the plan (folder, count) before copying. Copies are never moved or overwritten. A re-run skips files already in their folder (same name and size), so it is safe to run again after adding videos. The platform folders and combined folders are never scanned as raw footage. Rules are not saved: pass them again on every run. A rule change between runs does not move earlier copies.

@@ -105,6 +105,21 @@ def check_export():
         linked = library.export_file(src, out, link=True)
         assert linked.name == "clip (3).mp4" and os.path.samefile(linked, src)
 
+def check_presets():
+    import os, presets
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["FRAMEDORI_PRESETS"] = str(Path(tmp) / "sub" / "p.json")
+        assert presets.load() == {}
+        presets.save("A", {"Instagram": ["1080:1920", "1.25:1"]}, "photo")
+        assert presets.load()["A"] == {"rules": {"Instagram": ["9:16", "5:4"]}, "type": "photo"}
+        for bad in (("", {"x": ["9:16"]}), ("B", {}), ("B", {"x": []}), ("B", {"x": ["0:1"]})):
+            try:
+                presets.save(*bad); assert False, bad
+            except ValueError:
+                pass
+        assert presets.delete("A") and not presets.delete("A") and presets.load() == {}
+        del os.environ["FRAMEDORI_PRESETS"]
+
 def check_platforms():
     assert library.platform_key("Instagram") == library.platform_key("insta") == "instagram"
     assert library.platform_key("YT") == "youtube" and library.platform_key("holiday") is None
@@ -183,5 +198,6 @@ if __name__ == "__main__":
     check_cluster()
     check_export()
     check_platforms()
+    check_presets()
     check_edit()
     print("all checks passed")
