@@ -1,0 +1,761 @@
+package app.findmine
+
+import android.Manifest
+import android.app.Activity
+import android.app.Dialog
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.text.InputType
+import android.util.LruCache
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
+import android.widget.*
+import java.text.NumberFormat
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class MainActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private val num = NumberFormat.getInstance()
+    private fun n(v: Int) = num.format(v)
+    private fun key() = BuildConfig.DRIVE_KEY.ifBlank { prefs.getString("key", "") ?: "" }
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private lateinit var body: FrameLayout
+    private lateinit var navIcons: List<ImageView>
+    private lateinit var navLabels: List<TextView>
+    private lateinit var navBars: List<View>
+
+    private var sources = mutableListOf<Source>()
+    private var activeId: String? = null
+    private val active get() = sources.firstOrNull { it.id == activeId }
+    private var store: Store? = null
+    private var photos: List<Hit> = emptyList()
+    private var people: List<Person>? = null
+    private var peopleFaces = -1
+    private val refs = ArrayList<FloatArray>()
+    private val refCrops = ArrayList<ByteArray>()
+    private var results: List<Hit> = emptyList()
+    private var searched = false
+    private var strict = 1
+    private val STRONG = 0.55f
+    private var tab = 0
+    private var detail: Dialog? = null
+    private var scanStart = 0L
+    private var lastNote = 0L
+    private var selfieUri: Uri? = null
+    private val cache = LruCache<String, Bitmap>(500)
+
+    @Volatile private var scanning = false
+    @Volatile private var cancel = false
+    @Volatile private var scanDone = 0
+    @Volatile private var scanTotal = 0
+    @Volatile private var scanNote = ""
+    private var scanView: ScanView? = null
+    private var scanTitle: TextView? = null
+    private var scanSub: TextView? = null
+    private var scanAction: TextView? = null
+    private var libAdapter: GridRows<Hit>? = null
+
+    // ---- shell ---------------------------------------------------------------------------------------------
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.statusBarColor = C.bg; window.navigationBarColor = C.surface
+        window.setBackgroundDrawable(ColorDrawable(C.bg))
+        sources = Sources.load(this)
+        if (sources.isEmpty()) prefs.getString("link", null)?.let { l -> Drive.folderId(l)?.let { sources.add(Source(it, "Drive folder", l)); Sources.save(this, sources) } }
+        activeId = prefs.getString("active", null)?.takeIf { id -> sources.any { it.id == id } } ?: sources.firstOrNull()?.id
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(C.bg) }
+        body = FrameLayout(this)
+        root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        root.addView(navBar(), LinearLayout.LayoutParams(MATCH_PARENT, dp(64)))
+        val host = FrameLayout(this).apply { addView(root) }
+        setContentView(host)
+        openStore()
+        showTab(0)
+        if (!prefs.getBoolean("onboarded", false)) onboarding(host)
+    }
+
+    private fun navBar(): View {
+        val names = listOf("Library" to "photos", "People" to "people", "Find me" to "find", "Sources" to "folder")
+        val bar = LinearLayout(this).apply { setBackgroundColor(C.surface); gravity = Gravity.CENTER_VERTICAL }
+        val icons = ArrayList<ImageView>(); val labels = ArrayList<TextView>(); val bars = ArrayList<View>()
+        names.forEachIndexed { i, (name, ic) ->
+            val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; contentDescription = name; isClickable = true; setOnClickListener { showTab(i) } }
+            val mark = View(this).apply { background = shape(C.accent, 2); alpha = 0f }
+            val img = icon(ic, C.muted, 22); val t = label(name, 12f, C.muted, true)
+            cell.addView(mark, LinearLayout.LayoutParams(dp(20), dp(3)).apply { bottomMargin = dp(6) })
+            cell.addView(img); cell.addView(t, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+            bar.addView(cell, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
+            icons.add(img); labels.add(t); bars.add(mark)
+        }
+        navIcons = icons; navLabels = labels; navBars = bars
+        return bar
+    }
+
+    private fun showTab(i: Int) {
+        tab = i
+        navIcons.indices.forEach { k ->
+            val on = k == i
+            navIcons[k].setColorFilter(if (on) C.accent else C.muted); navLabels[k].setTextColor(if (on) C.text else C.muted)
+            navBars[k].animate().alpha(if (on) 1f else 0f).setDuration(200).start()
+        }
+        scanView = null; scanTitle = null; scanSub = null; scanAction = null; libAdapter = null
+        val v = when (i) { 0 -> libraryScreen(); 1 -> peopleScreen(); 2 -> findScreen(); else -> sourcesScreen() }
+        body.removeAllViews(); body.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        v.alpha = 0f; v.translationY = dp(12).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(280).setInterpolator(EASE).start()
+    }
+
+    @Deprecated("framework back API")
+    override fun onBackPressed() { if (detail?.isShowing == true) detail?.dismiss() else super.onBackPressed() }
+
+    // ---- building blocks -----------------------------------------------------------------------------------
+
+    private fun header(title: String, sub: String?): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(12))
+        addView(label(title, 28f, C.text, true))
+        if (sub != null) addView(label(sub, 14f, C.text2), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+    }
+
+    private fun card(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16))
+        background = shape(C.surface, 16, C.line)
+        views.forEach { addView(it) }
+    }
+
+    private fun lp(top: Int = 0, side: Int = 20) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top); leftMargin = dp(side); rightMargin = dp(side) }
+
+    private fun listScreen(): ListView = ListView(this).apply {
+        divider = null; dividerHeight = 0; setSelector(ColorDrawable(Color.TRANSPARENT)); isVerticalScrollBarEnabled = false
+        clipToPadding = false; setPadding(0, 0, 0, dp(16)); overScrollMode = View.OVER_SCROLL_NEVER
+    }
+
+    private fun <T> noRows() = GridRows<T>(emptyList(), 3, { View(this) }) { _, _, _ -> }
+
+    /** Rows of `cols` equal cells in a ListView, so thousands of photos stay light. */
+    private inner class GridRows<T>(var items: List<T>, val cols: Int, val make: () -> View, val bind: (View, T, Int) -> Unit) : BaseAdapter() {
+        override fun getCount() = (items.size + cols - 1) / cols
+        override fun getItem(i: Int) = i
+        override fun getItemId(i: Int) = i.toLong()
+        override fun getView(i: Int, old: View?, parent: ViewGroup): View {
+            val row = (old as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                setPadding(dp(16), 0, dp(16), 0)
+                for (k in 0 until cols) addView(make(), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            }
+            for (k in 0 until cols) {
+                val idx = i * cols + k; val v = row.getChildAt(k)
+                if (idx < items.size) { v.visibility = View.VISIBLE; bind(v, items[idx], idx) } else v.visibility = View.INVISIBLE
+            }
+            return row
+        }
+    }
+
+    private fun thumbOf(id: String): Bitmap? {
+        cache.get(id)?.let { return it }
+        val bytes = store?.thumb(id) ?: return null
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { cache.put(id, it) }
+    }
+
+    private fun photoCell(): View = Square(this)
+    private fun bindPhoto(v: View, h: Hit, index: Int, review: Boolean = false) {
+        val s = v as Square
+        s.setImageBitmap(thumbOf(h.id)); s.contentDescription = h.name
+        s.setOnClickListener { openViewer(h, review) }; s.pressable()
+        s.alpha = 0f; s.animate().alpha(1f).setStartDelay(minOf(index % 12, 8) * 12L).setDuration(220).start()
+    }
+
+    // ---- library -------------------------------------------------------------------------------------------
+
+    private fun libraryScreen(): View {
+        val list = listScreen()
+        val head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val src = active
+        head.addView(header("Library", src?.title ?: "Find yourself in any photo folder"))
+        if (src == null) {
+            head.addView(emptyState()); list.addHeaderView(head, null, false); list.adapter = noRows<Hit>(); return list
+        }
+        head.addView(scanCard(src), lp())
+        if (photos.isNotEmpty()) head.addView(label("${n(photos.size)} photos", 13f, C.muted).apply { setPadding(dp(20), dp(16), 0, dp(8)) })
+        val a = GridRows(photos, 3, ::photoCell, ::bindPhoto)
+        libAdapter = a
+        list.addHeaderView(head, null, false); list.adapter = a
+        return list
+    }
+
+    private fun emptyState(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(32), dp(24), dp(24))
+        addView(EmptyArt(context), LinearLayout.LayoutParams(dp(240), dp(180)))
+        addView(label("Find yourself in any photo folder", 20f, C.text, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        addView(label("Paste a Google Drive link or scan this phone. Faces are matched on your device and your photos are not uploaded.", 14f, C.text2).apply { gravity = Gravity.CENTER; setLineSpacing(dp(3).toFloat(), 1f) },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        addView(button("Add a Drive link", "link") { addLinkDialog() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(24) })
+        addView(button("Scan this phone", "phone", Look.OUTLINE) { useLocal() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        reveal()
+    }
+
+    private fun scanCard(src: Source): View {
+        val sv = ScanView(this).also { scanView = it; it.idle = !scanning }
+        val title = label("", 17f, C.text, true).also { scanTitle = it }
+        val sub = label("", 13f, C.text2).also { scanSub = it }
+        val act = button("", null, Look.QUIET) { toggleScan(src) }
+        scanAction = (act.getChildAt(act.childCount - 1) as TextView)
+        val text = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+            addView(title); addView(sub, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(4); bottomMargin = dp(12) }); addView(act)
+        }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; addView(sv, LinearLayout.LayoutParams(dp(112), dp(112))); addView(text, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(8) }) }
+        paintScan()
+        return card(row).apply { setPadding(dp(12), dp(12), dp(16), dp(12)) }
+    }
+
+    private fun paintScan() {
+        val (cnt, faces) = store?.counts() ?: (0 to 0)
+        if (scanning) {
+            scanTitle?.text = "Looking through photos"; scanSub?.text = if (scanTotal == 0) scanNote else "${n(scanDone)} of ${n(scanTotal)}" + eta(); scanAction?.text = "Pause"
+            scanView?.setProgress(if (scanTotal == 0) 0f else scanDone / scanTotal.toFloat())
+        } else {
+            scanTitle?.text = if (cnt == 0) "Let's take a look" else "All set. Go find yourself"
+            scanSub?.text = if (cnt == 0) "One scan, then searching is instant" else "${n(cnt)} photos, ${n(faces)} faces"
+            scanAction?.text = if (cnt == 0) "Start scan" else "Check for new photos"
+            scanView?.setProgress(if (cnt == 0) 0f else 1f)
+        }
+        scanView?.idle = !scanning
+    }
+
+    private fun eta(): String {
+        if (scanDone < 8) return ""
+        val left = (System.currentTimeMillis() - scanStart) / scanDone * (scanTotal - scanDone) / 60000
+        return if (left < 1) ", under a minute left" else ", about $left min left"
+    }
+
+    /** Friendly empty screen: a picture, one line, one button. */
+    private fun emptyBlock(title: String, line: String, cta: String, ic: String, go: () -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(24), dp(24), dp(24))
+        addView(EmptyArt(context), LinearLayout.LayoutParams(dp(200), dp(150)))
+        addView(label(title, 18f, C.text, true).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        addView(label(line, 14f, C.text2).apply { gravity = Gravity.CENTER; setLineSpacing(dp(3).toFloat(), 1f) }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        addView(button(cta, ic, Look.OUTLINE) { go() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(20) })
+        reveal()
+    }
+
+    // ---- people --------------------------------------------------------------------------------------------
+
+    private fun peopleScreen(): View {
+        val list = listScreen()
+        val st = store
+        val (cnt, faces) = st?.counts() ?: (0 to 0)
+        list.addHeaderView(header("People", if (cnt == 0) "Scan a source to group the faces in it" else "Sorted on your phone. Tap one to find their photos."), null, false)
+        if (st == null || cnt == 0) {
+            list.addFooterView(emptyBlock("No faces yet", "Scan a folder and I'll sort the faces into people for you.", "Go to Library", "photos") { showTab(0) }, null, false)
+            list.adapter = noRows<Person>(); return list
+        }
+        val loading = label("Grouping faces", 14f, C.muted).apply { setPadding(dp(20), dp(8), 0, dp(8)) }
+        list.addHeaderView(loading, null, false)
+        list.adapter = noRows<Person>()
+        Thread {
+            val found = if (people != null && peopleFaces == faces) people!! else st.people().also { people = it; peopleFaces = faces }
+            runOnUiThread {
+                if (tab != 1) return@runOnUiThread
+                loading.text = if (found.isEmpty()) "No one shows up in two or more photos yet" else "${found.size} faces I keep seeing"
+                list.adapter = GridRows(found, 3, { personCell() }) { v, p, i -> bindPerson(v, p, i) }
+            }
+        }.start()
+        return list
+    }
+
+    private fun personCell(): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(8), 0, dp(8))
+        addView(Square(context).apply { id = 1; setBackgroundColor(C.surface); circle() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(8), 0, dp(8), 0) })
+        addView(label("", 14f, C.text, true).also { it.id = 2 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        addView(label("", 12f, C.muted).also { it.id = 3 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+    }
+
+    private fun bindPerson(v: View, p: Person, index: Int) {
+        val img = v.findViewById<Square>(1)
+        val bytes = store?.crop(p.coverRow)
+        if (bytes != null) img.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) else img.setImageBitmap(p.files.firstOrNull()?.let { thumbOf(it) })
+        v.findViewById<TextView>(2).text = "Person ${index + 1}"
+        v.findViewById<TextView>(3).text = "${n(p.files.size)} photos"
+        v.setOnClickListener { openPerson(p, index + 1) }; v.pressable(); v.contentDescription = "Person ${index + 1}, ${p.files.size} photos"
+        v.alpha = 0f; v.animate().alpha(1f).setStartDelay(minOf(index, 9) * 20L).setDuration(260).start()
+    }
+
+    private fun openPerson(p: Person, number: Int) {
+        val names = photos.associate { it.id to it.name }
+        val hits = p.files.map { Hit(it, names[it] ?: it, 0f) }
+        val d = fullDialog()
+        val list = listScreen()
+        val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(8)) }
+        top.addView(backRow("Person $number", d))
+        top.addView(label("${n(hits.size)} photos", 14f, C.text2).apply { setPadding(dp(20), 0, 0, dp(12)) })
+        top.addView(button("This is me", "check") {
+            refs.clear(); refCrops.clear(); refs.add(p.centroid); store?.crop(p.coverRow)?.let { refCrops.add(it) }
+            d.dismiss(); showTab(2); runMatch()
+        }, lp(0))
+        list.addHeaderView(top, null, false)
+        list.adapter = GridRows(hits, 3, ::photoCell, ::bindPhoto)
+        d.setContentView(list); d.show()
+    }
+
+    private fun fullDialog() = Dialog(this, android.R.style.Theme_Material_NoActionBar).apply {
+        window?.setBackgroundDrawable(ColorDrawable(C.bg)); window?.statusBarColor = C.bg; detail = this
+        window?.setLayout(MATCH_PARENT, MATCH_PARENT)
+    }
+
+    private fun backRow(title: String, d: Dialog) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(12), dp(20), dp(8))
+        addView(FrameLayout(context).apply { addView(icon("back", C.text, 24), FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)); contentDescription = "Back"; isClickable = true; setOnClickListener { d.dismiss() } }, LinearLayout.LayoutParams(dp(48), dp(48)))
+        addView(label(title, 22f, C.text, true))
+    }
+
+    // ---- find me -------------------------------------------------------------------------------------------
+
+    private fun findScreen(): View {
+        val list = listScreen()
+        val head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        head.addView(header("Find me", active?.let { "Looking in ${it.title}" } ?: "Pick a source first"))
+        val faces = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        if (refCrops.isEmpty() && refs.isEmpty()) {
+            faces.addView(label("A selfie works best. Or pick a few clear photos of you. More photos means better matches.", 14f, C.text2).apply { setLineSpacing(dp(3).toFloat(), 1f) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        } else {
+            refCrops.forEach { b -> faces.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(BitmapFactory.decodeByteArray(b, 0, b.size)); circle() }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(8) }) }
+            faces.addView(label(if (refs.size == 1) "Looking for this face" else "Looking for ${refs.size} faces", 14f, C.text2).apply { setPadding(dp(4), 0, 0, 0) })
+            faces.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            faces.addView(label("Start over", 13f, C.accent, true).apply { setPadding(dp(12), dp(12), 0, dp(12)); setOnClickListener { refs.clear(); refCrops.clear(); results = emptyList(); searched = false; showTab(2) } })
+        }
+        head.addView(card(faces), lp())
+        val acts = LinearLayout(this)
+        acts.addView(button("Selfie", "camera") { takeSelfie() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        acts.addView(button("Choose photos", "photos", Look.OUTLINE) { pickPhotos() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        head.addView(acts, lp(12))
+        head.addView(label("How picky should I be?", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
+        head.addView(Segmented(this, listOf("Strict", "Balanced", "Loose"), strict) { strict = it; if (refs.isNotEmpty()) runMatch() }, lp())
+        head.addView(label(statusLine(), 14f, C.text2).apply { setPadding(dp(20), dp(20), dp(20), dp(8)); id = 77 })
+        val strong = results.filter { it.score >= STRONG }; val maybe = results.filter { it.score < STRONG }
+        if (strong.isNotEmpty()) head.addView(button("Save ${n(strong.size)} to my phone", "download", Look.QUIET) { saveAll(strong) }, lp(0).also { it.bottomMargin = dp(8) })
+        if (refs.isEmpty()) head.addView(emptyBlock("Nobody here yet", "Take a quick selfie and I'll search ${active?.title ?: "your photos"} for you.", "Take a selfie", "camera") { takeSelfie() })
+        else if (searched && results.isEmpty()) head.addView(emptyBlock("No luck this time", "Try Loose, or add another photo of you from a different angle.", "Choose photos", "photos") { pickPhotos() })
+        list.addHeaderView(head, null, false)
+        list.adapter = GridRows(strong, 3, ::photoCell) { v, h, i -> bindPhoto(v, h, i, true) }
+        if (maybe.isNotEmpty()) list.addFooterView(maybeBlock(maybe), null, false)
+        return list
+    }
+
+    /** "Maybe you": weaker matches, shown apart so the strong ones stay clean. Capped at 60. */
+    private fun maybeBlock(maybe: List<Hit>): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), 0) }
+        box.addView(label("Maybe you, ${n(maybe.size)}", 15f, C.text, true).apply { setPadding(dp(4), 0, 0, 0) })
+        box.addView(label("Open one and tell me if it's you. I learn from it.", 13f, C.muted).apply { setPadding(dp(4), dp(2), 0, dp(8)) })
+        maybe.take(60).chunked(3).forEach { rowItems ->
+            val row = LinearLayout(this)
+            for (k in 0 until 3) {
+                val h = rowItems.getOrNull(k)
+                val cell = Square(this)
+                row.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                if (h == null) cell.visibility = View.INVISIBLE else bindPhoto(cell, h, k, true)
+            }
+            box.addView(row)
+        }
+        return box
+    }
+
+    private fun statusLine() = when {
+        active == null -> "Add a Drive link or scan this phone, then come back"
+        refs.isEmpty() -> ""
+        results.isEmpty() && searched -> "Nothing in ${n(store?.counts()?.first ?: 0)} photos" + (if (scanning) ". The scan is still going" else "")
+        results.isEmpty() -> "Looking"
+        else -> "Found you in ${n(results.count { it.score >= STRONG })} photos" + (if (results.any { it.score < STRONG }) ", plus some maybes" else "")
+    }
+
+    private fun takeSelfie() {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "findmine_selfie_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Find My Photos")
+        }
+        selfieUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, selfieUri)
+            .putExtra("android.intent.extras.CAMERA_FACING", 1).putExtra("android.intent.extra.USE_FRONT_CAMERA", true), 1)
+    }
+
+    private fun pickPhotos() {
+        startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).setType("image/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 2)
+    }
+
+    @Deprecated("framework result API; keeps the app free of extra libraries")
+    override fun onActivityResult(request: Int, result: Int, data: Intent?) {
+        super.onActivityResult(request, result, data)
+        val uris = ArrayList<Uri>()
+        if (request == 1) selfieUri?.let { if (result == RESULT_OK) uris.add(it) else contentResolver.delete(it, null, null) }
+        if (request == 2 && result == RESULT_OK && data != null) {
+            data.clipData?.let { for (i in 0 until it.itemCount) uris.add(it.getItemAt(i).uri) } ?: data.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) return
+        showTab(2); setStatus("Looking at your face")
+        Thread {
+            val engine = Engine.get(applicationContext)
+            val groups = ArrayList<List<Face>>()   // photos with several faces: the user picks theirs
+            for (u in uris) {
+                val bmp = runCatching { contentResolver.openInputStream(u)?.use { BitmapFactory.decodeStream(it) } }.getOrNull()
+                val fs = bmp?.let { shrink(it) }?.let { engine.faces(it) } ?: emptyList()
+                if (fs.size == 1) { refs.add(fs[0].feature); fs[0].crop?.let { refCrops.add(it) } } else if (fs.size > 1) groups.add(fs)
+            }
+            if (request == 1) selfieUri?.let { contentResolver.delete(it, null, null) }   // the selfie is not kept
+            runOnUiThread { pickFaces(groups, 0) }
+        }.start()
+    }
+
+    /** A photo with several faces: show them and let the user tap their own. */
+    private fun pickFaces(groups: List<List<Face>>, i: Int) {
+        if (i >= groups.size) {
+            if (refs.isEmpty()) { setStatus("I couldn't find a face there. Try a clear, front-facing photo in good light."); toast("No face found") }
+            else { findScreenBuzz(); if (tab == 2) showTab(2); runMatch() }
+            return
+        }
+        val (d, box) = sheet()
+        box.addView(label("Which one is you?", 20f, C.text, true))
+        box.addView(label("There's more than one face in this photo. Tap yours.", 14f, C.text2), lp(6, 0))
+        val row = LinearLayout(this)
+        groups[i].take(5).forEach { f ->
+            val bytes = f.crop
+            row.addView(Square(this).apply {
+                circle(); pressable()
+                bytes?.let { setImageBitmap(BitmapFactory.decodeByteArray(it, 0, it.size)) }
+                setOnClickListener { refs.add(f.feature); bytes?.let { refCrops.add(it) }; d.dismiss(); pickFaces(groups, i + 1) }
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) })
+        }
+        box.addView(row, lp(16, 0))
+        box.addView(button("Skip this photo", null, Look.QUIET) { d.dismiss(); pickFaces(groups, i + 1) }, lp(16, 0))
+        d.setOnCancelListener { pickFaces(groups, i + 1) }
+        showSheet(d, box)
+    }
+
+    private fun findScreenBuzz() { body.buzz() }
+
+    private fun shrink(b: Bitmap): Bitmap {
+        val long = maxOf(b.width, b.height)
+        return if (long > Drive.SIZE) Bitmap.createScaledBitmap(b, b.width * Drive.SIZE / long, b.height * Drive.SIZE / long, true) else b
+    }
+
+    private fun setStatus(t: String) = runOnUiThread { body.findViewById<TextView>(77)?.text = t }
+
+    private fun runMatch() {
+        if (store == null) openStore()
+        val st = store ?: run { setStatus("Add a source first, so I know where to look"); return }
+        val floor = floatArrayOf(0.55f, 0.46f, 0.42f)[strict]
+        val rejected = prefs.getStringSet("rej_$activeId", emptySet()) ?: emptySet()
+        val mine = ArrayList(refs)
+        Thread {
+            val found = st.match(mine, floor).filter { it.id !in rejected }
+            runOnUiThread { val first = results.isEmpty() && found.isNotEmpty(); results = found; searched = true; if (tab == 2) showTab(2); if (first) body.buzz() }
+        }.start()
+    }
+
+    /** Copies originals to Pictures/Find My Photos in their own format, skipping any already saved there. */
+    private fun saveAll(list: List<Hit>) {
+        val key = key()
+        Thread {
+            var saved = 0; var skipped = 0; var failed = 0
+            val have = HashSet<String>()
+            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media.DISPLAY_NAME),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/Find My Photos%"), null)?.use { c -> while (c.moveToNext()) have.add(c.getString(0)) }
+            for (h in list) {
+                try {
+                    if (h.name in have) { skipped++; continue }
+                    val data = if (h.id.startsWith("content://")) contentResolver.openInputStream(Uri.parse(h.id))!!.use { it.readBytes() } else Drive.original(h.id, key)
+                    val ext = h.name.substringAfterLast('.', "").lowercase()
+                    val mime = when (ext) { "png" -> "image/png"; "webp" -> "image/webp"; "heic", "heif" -> "image/heif"; else -> "image/jpeg" }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, h.name); put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Find My Photos")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("no space")
+                    contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+                    saved++; have.add(h.name)
+                } catch (e: Exception) { failed++ }
+                setStatus("Saving ${n(saved + skipped + failed)} of ${n(list.size)}")
+            }
+            setStatus("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
+            runOnUiThread { body.buzz() }
+        }.start()
+    }
+
+    // ---- sources -------------------------------------------------------------------------------------------
+
+    private fun sourcesScreen(): View {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(24)) }
+        col.addView(header("Sources", "Where to look for your photos"))
+        col.addView(label("This phone", 13f, C.muted).apply { setPadding(dp(20), dp(8), 0, dp(8)) })
+        col.addView(sourceCard(sources.firstOrNull { it.isLocal } ?: Source(LOCAL, "This phone", ""), "phone"), lp())
+        col.addView(label("Google Drive links", 13f, C.muted).apply { setPadding(dp(20), dp(24), 0, dp(8)) })
+        val drives = sources.filter { !it.isLocal }
+        if (drives.isEmpty()) col.addView(label("Folders shared as Anyone with the link work here.", 14f, C.text2).apply { setPadding(dp(20), 0, dp(20), dp(12)) })
+        drives.forEachIndexed { i, s -> col.addView(sourceCard(s, "link").also { it.reveal(i) }, lp(if (i == 0) 0 else 10)) }
+        col.addView(button("Add a Drive link", "plus", Look.PRIMARY) { addLinkDialog() }, lp(16))
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun sourceCard(s: Source, ic: String): View {
+        val st = Store(this, s.id); val (cnt, faces) = st.counts(); st.close()
+        val isActive = s.id == activeId
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(s.title, 16f, C.text, true))
+            addView(label(if (cnt == 0) "Not scanned yet" else "${n(cnt)} photos, ${n(faces)} faces", 13f, C.text2), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+        }
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(FrameLayout(context).apply { background = shape(C.raised, 12); addView(icon(ic, C.text, 20), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)) }, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(14) })
+            addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            if (isActive) addView(label("Active", 12f, C.accent, true).apply { setPadding(dp(10), dp(6), dp(10), dp(6)); background = shape(0x26F2A93B, 8) })
+            if (!s.isLocal) addView(FrameLayout(context).apply { contentDescription = "Remove ${s.title}"; isClickable = true; addView(icon("trash", C.muted, 18), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER)); setOnClickListener { removeSource(s) } }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        return card(row).apply {
+            background = shape(C.surface, 16, if (isActive) 0x66F2A93B else C.line)
+            isClickable = true; pressable()
+            setOnClickListener { if (s.isLocal) useLocal() else { setActive(s); showTab(0) } }
+        }
+    }
+
+    private fun setActive(s: Source) {
+        activeId = s.id; prefs.edit().putString("active", s.id).apply(); openStore()
+        results = emptyList(); searched = false; people = null
+    }
+
+    private fun sheet(): Pair<Dialog, LinearLayout> {
+        val d = Dialog(this).apply { requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)) }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(20)); background = shape(C.surface, 20, C.line) }
+        return d to box
+    }
+    private fun showSheet(d: Dialog, box: LinearLayout) { d.setContentView(box); d.show(); d.window?.setLayout((resources.displayMetrics.widthPixels * 0.9f).toInt(), WRAP_CONTENT) }
+
+    private fun removeSource(s: Source) {
+        val (d, box) = sheet()
+        box.addView(label("Remove ${s.title}", 18f, C.text, true))
+        box.addView(label("This clears what the app learned from this folder. Nothing is deleted from Drive.", 14f, C.text2).apply { setLineSpacing(dp(3).toFloat(), 1f) }, lp(8, 0))
+        val row = LinearLayout(this)
+        row.addView(button("Cancel", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(button("Remove", null, Look.PRIMARY) {
+            d.dismiss(); store?.close(); store = null; deleteDatabase("folder_${s.id}.db"); sources.remove(s); Sources.save(this, sources)
+            if (activeId == s.id) { activeId = sources.firstOrNull()?.id; prefs.edit().putString("active", activeId).apply() }
+            openStore(); showTab(3)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        box.addView(row, lp(20, 0)); showSheet(d, box)
+    }
+
+    private fun addLinkDialog() {
+        val (d, box) = sheet()
+        box.addView(label("Add a Drive link", 20f, C.text, true))
+        box.addView(label("The folder must be shared as Anyone with the link.", 14f, C.text2), lp(6, 0))
+        val field = EditText(this).apply {
+            hint = "drive.google.com/drive/folders/…"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 15f; setSingleLine()
+            setPadding(dp(14), 0, dp(14), 0); background = shape(C.bg, 12, C.line); inputType = InputType.TYPE_TEXT_VARIATION_URI
+        }
+        box.addView(field, lp(16, 0).apply { height = dp(52) })
+        val bad = label("", 13f, C.bad).apply { visibility = View.GONE }
+        box.addView(bad, lp(8, 0))
+        val row = LinearLayout(this)
+        row.addView(button("Paste", null, Look.OUTLINE) {
+            val clip = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.text
+            if (clip != null) field.setText(clip)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(button("Add and scan", null, Look.PRIMARY) {
+            val id = Drive.folderId(field.text.toString())
+            if (id == null) { bad.text = "That is not a Google Drive folder link"; bad.visibility = View.VISIBLE; return@button }
+            if (key().isBlank()) { bad.text = "This build has no Drive key"; bad.visibility = View.VISIBLE; return@button }
+            if (sources.none { it.id == id }) { sources.add(Source(id, "Drive folder", field.text.toString().trim())); Sources.save(this, sources) }
+            d.dismiss(); setActive(sources.first { it.id == id }); showTab(0); startScan(active!!)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.4f).apply { leftMargin = dp(6) })
+        box.addView(row, lp(16, 0)); showSheet(d, box)
+    }
+
+    private fun useLocal() {
+        if (sources.none { it.isLocal }) { sources.add(0, Source(LOCAL, "This phone", "")); Sources.save(this, sources) }
+        setActive(sources.first { it.isLocal }); showTab(0)
+        if ((store?.counts()?.first ?: 0) == 0) startScan(active!!)
+    }
+
+    private fun openStore() {
+        store?.close()
+        store = active?.let { Store(this, it.id) }
+        photos = store?.all() ?: emptyList()
+    }
+
+    // ---- scanning ------------------------------------------------------------------------------------------
+
+    private fun toggleScan(src: Source) { if (scanning) cancel = true else startScan(src) }
+
+    private fun startScan(src: Source) {
+        if (scanning) return
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notif", false) && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notif", true).apply()   // lets the scan show progress while the screen is off
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8); return
+        }
+        if (src.isLocal) {
+            val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
+            if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(perm), 7); return }
+        }
+        val st = store ?: return
+        val key = key()
+        cancel = false; scanning = true; scanDone = 0; scanTotal = 0; scanNote = "Listing photos"
+        scanStart = System.currentTimeMillis(); lastNote = 0
+        startForegroundService(Intent(this, ScanService::class.java))   // keeps the scan running with the screen off
+        paintScan()
+        Thread {
+            var problem: String? = null
+            val failed = AtomicInteger()
+            try {
+                val files = if (src.isLocal) localImages(this) else {
+                    if (src.title == "Drive folder") runCatching { org.json.JSONObject(String(Drive.get("https://www.googleapis.com/drive/v3/files/${src.id}?fields=name&supportsAllDrives=true&key=$key"))).getString("name") }.getOrNull()
+                        ?.let { src.title = it; Sources.save(this, sources) }
+                    Drive.list(src.id, key) { c -> scanNote = "Listing folder: ${n(c)} found"; runOnUiThread { paintScan() } }
+                }
+                if (files.isNotEmpty()) st.prune(files.map { it.id }.toSet())   // drop photos that were deleted from the source
+                val todo = files.filter { !st.has(it.id) }
+                scanTotal = todo.size; scanNote = ""
+                val pool = Executors.newFixedThreadPool(if (src.isLocal) 2 else 4)   // one shared engine, so extra threads only help downloads
+                val engine = Engine.get(applicationContext)
+                runOnUiThread { paintScan() }
+                for (f in todo) pool.execute {
+                    if (!cancel) {
+                        try {
+                            val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
+                                catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
+                            val thumb = smallJpeg(bmp)
+                            st.add(f.id, f.name, thumb, engine.faces(bmp))
+                            bmp.recycle()
+                            if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
+                        } catch (e: Exception) { failed.incrementAndGet(); problem = e.message }
+                        val done = synchronized(this@MainActivity) { ++scanDone }
+                        if (done % 3 == 0 || done == todo.size) runOnUiThread { paintScan() }
+                        val now = System.currentTimeMillis()
+                        if (now - lastNote > 2000) { lastNote = now; startForegroundService(Intent(this, ScanService::class.java).putExtra("done", done).putExtra("total", todo.size)) }
+                        if (done % 40 == 0) refreshPhotos()
+                    }
+                }
+                pool.shutdown(); pool.awaitTermination(7, TimeUnit.DAYS)
+            } catch (e: Exception) { problem = e.message ?: e.toString() }
+            runOnUiThread {
+                scanning = false; stopService(Intent(this, ScanService::class.java))
+                people = null; photos = store?.all() ?: emptyList()
+                if (tab == 0) showTab(0)
+                val msg = when { failed.get() > 0 -> "${failed.get()} photos could not be read. Scan again to retry"; problem != null -> "Scan problem: $problem"; cancel -> "Scan stopped"; else -> null }
+                msg?.let { toast(it) }
+                if (!cancel && failed.get() == 0 && problem == null) body.buzz()
+                if (refs.isNotEmpty()) runMatch()
+            }
+        }.start()
+    }
+
+    private fun refreshPhotos() {
+        val all = store?.all() ?: return
+        runOnUiThread { photos = all; libAdapter?.let { it.items = all; it.notifyDataSetChanged() } }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code == 8) { active?.let { startScan(it) }; return }
+        if (code == 7) { if (res.firstOrNull() == PackageManager.PERMISSION_GRANTED) active?.let { startScan(it) } else toast("Allow photo access to scan this phone") }
+    }
+
+    // ---- viewer --------------------------------------------------------------------------------------------
+
+    private fun openViewer(h: Hit, review: Boolean = false) {
+        val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(thumbOf(h.id)) }
+        frame.addView(img, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        val spin = ProgressBar(this).apply { isIndeterminate = true }
+        frame.addView(spin, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+        val close = FrameLayout(this).apply { background = shape(0x99000000.toInt(), 22); contentDescription = "Close"; isClickable = true; addView(icon("close", Color.WHITE, 20), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)); setOnClickListener { d.dismiss() } }
+        frame.addView(close, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(24)); setBackgroundColor(0x99000000.toInt()) }
+        val info = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        info.addView(label(h.name, 14f, Color.WHITE), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (!h.id.startsWith("content://")) info.addView(button("Open in Drive", "external", Look.QUIET) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/file/d/${h.id}/view"))) })
+        bar.addView(info)
+        if (review) {
+            val row = LinearLayout(this)
+            row.addView(button("Not me", "close", Look.OUTLINE) {
+                val key = "rej_$activeId"
+                prefs.edit().putStringSet(key, (prefs.getStringSet(key, emptySet()) ?: emptySet()) + h.id).apply()
+                results = results.filter { it.id != h.id }; d.dismiss(); if (tab == 2) showTab(2)
+                toast("Got it. I won't show that one again.")
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+            row.addView(button("This is me", "check") {
+                store?.faceFor(h.id, refs)?.let { refs.add(it) }
+                d.dismiss(); body.buzz(); toast("Nice, looking for more like it."); runMatch()
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+            bar.addView(row, lp(12, 0))
+        }
+        frame.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        d.setContentView(frame); d.show()
+        val key = key()
+        Thread {
+            val full = runCatching {
+                if (h.id.startsWith("content://")) localBitmap(this, h.id, 2048) else Drive.decode(Drive.original(h.id, key), true)
+            }.getOrNull()
+            runOnUiThread { spin.visibility = View.GONE; if (full != null && d.isShowing) img.setImageBitmap(full) }
+        }.start()
+    }
+
+    // ---- first run -----------------------------------------------------------------------------------------
+
+    private fun onboarding(host: FrameLayout) {
+        val pages = listOf(
+            Triple("Hi, I'm your photo finder", "Point me at a folder full of photos. I'll find the ones you're in.", "find"),
+            Triple("Drive link or this phone", "Paste a Google Drive link, or let me look through this phone. Nothing gets uploaded, ever.", "link"),
+            Triple("Say cheese", "Take one selfie and I'll do the rest. Faces are matched on this phone, nowhere else.", "camera"))
+        var page = 0
+        val veil = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.bg); setPadding(dp(28), dp(48), dp(28), dp(32)); isClickable = true }
+        val stage = FrameLayout(this)
+        val dots = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        val dotViews = pages.map { View(this).also { v -> dots.addView(v, LinearLayout.LayoutParams(dp(8), dp(8)).apply { setMargins(dp(4), 0, dp(4), 0) }) } }
+        val next = button("Next", null) { }
+        val nextText = next.getChildAt(next.childCount - 1) as TextView
+        fun finish() { prefs.edit().putBoolean("onboarded", true).apply(); veil.animate().alpha(0f).translationY(dp(24).toFloat()).setDuration(260).setInterpolator(EASE).withEndAction { host.removeView(veil) }.start() }
+        fun show(i: Int, dir: Int) {
+            val (t, line, ic) = pages[i]
+            val v = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                val art = FrameLayout(context).apply { background = shape(C.surface, 60, C.line); addView(icon(ic, C.accent, 56), FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER)) }
+                addView(art, LinearLayout.LayoutParams(dp(120), dp(120)).apply { topMargin = dp(40); bottomMargin = dp(40) })
+                addView(label(t, 28f, C.text, true).apply { gravity = Gravity.CENTER })
+                addView(label(line, 16f, C.text2).apply { gravity = Gravity.CENTER; setLineSpacing(dp(4).toFloat(), 1f) }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+                // the icon pops in so the page feels alive
+                art.scaleX = 0.6f; art.scaleY = 0.6f; art.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(android.view.animation.OvershootInterpolator(1.6f)).start()
+                alpha = 0f; translationX = dir * dp(40).toFloat(); animate().alpha(1f).translationX(0f).setDuration(300).setInterpolator(EASE).start()
+            }
+            stage.removeAllViews(); stage.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            dotViews.forEachIndexed { k, d -> d.background = shape(if (k == i) C.accent else C.raised, 4) }
+            nextText.text = if (i == pages.lastIndex) "Let's go" else "Next"
+        }
+        next.setOnClickListener { if (page == pages.lastIndex) finish() else show(++page, 1) }
+        veil.addView(label("Skip", 14f, C.text2, true).apply { setPadding(dp(12), dp(12), dp(12), dp(12)); setOnClickListener { finish() } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.END })
+        veil.addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        veil.addView(dots, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(24) })
+        veil.addView(next, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        host.addView(veil, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        show(0, 0)
+    }
+}

@@ -1,0 +1,119 @@
+package app.findmine
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.nio.ByteBuffer
+
+class Hit(val id: String, val name: String, val score: Float)
+class FaceRow(val rowid: Long, val file: String, val feature: FloatArray, val size: Float)
+class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Long, val faces: Int)
+
+/** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
+class Store(ctx: Context, folderId: String) :
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 2) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB)")
+        db.execSQL("CREATE TABLE face(file TEXT, feature BLOB, size REAL, front INTEGER, crop BLOB)")
+        db.execSQL("CREATE INDEX face_file ON face(file)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
+        if (o < 2) db.execSQL("ALTER TABLE face ADD COLUMN crop BLOB")
+    }
+
+    @Synchronized fun has(id: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM file WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+
+    @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict("file", null, ContentValues().apply {
+                put("id", id); put("name", name); put("thumb", thumb)
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete("face", "file=?", arrayOf(id))
+            for (f in faces) db.insert("face", null, ContentValues().apply {
+                put("file", id); put("feature", pack(f.feature)); put("size", f.size); put("front", if (f.front) 1 else 0)
+                f.crop?.let { put("crop", it) }
+            })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun counts(): Pair<Int, Int> {
+        val files = readableDatabase.rawQuery("SELECT count(*) FROM file", null).use { it.moveToFirst(); it.getInt(0) }
+        val faces = readableDatabase.rawQuery("SELECT count(*) FROM face", null).use { it.moveToFirst(); it.getInt(0) }
+        return files to faces
+    }
+
+    /** Photos whose best face is at least `threshold` close to any reference face, closest first. */
+    @Synchronized fun match(refs: List<FloatArray>, threshold: Float): List<Hit> {
+        val best = HashMap<String, Float>()
+        readableDatabase.rawQuery("SELECT file,feature FROM face", null).use { c ->
+            while (c.moveToNext()) {
+                val f = unpack(c.getBlob(1))
+                val s = refs.maxOf { dot(it, f) }
+                if (s >= threshold && s > (best[c.getString(0)] ?: -1f)) best[c.getString(0)] = s
+            }
+        }
+        val names = HashMap<String, String>()
+        readableDatabase.rawQuery("SELECT id,name FROM file", null).use { c -> while (c.moveToNext()) names[c.getString(0)] = c.getString(1) }
+        return best.map { Hit(it.key, names[it.key] ?: it.key, it.value) }.sortedByDescending { it.score }
+    }
+
+    /** Forgets photos that are no longer in the source (deleted or moved). */
+    @Synchronized fun prune(keep: Set<String>): Int {
+        val db = writableDatabase
+        val gone = db.rawQuery("SELECT id FROM file", null).use { c -> val l = ArrayList<String>(); while (c.moveToNext()) if (c.getString(0) !in keep) l.add(c.getString(0)); l }
+        db.beginTransaction()
+        try { for (id in gone) { db.delete("file", "id=?", arrayOf(id)); db.delete("face", "file=?", arrayOf(id)) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+        return gone.size
+    }
+
+    /** The face in this photo that looks most like the reference faces (used by "This is me"). */
+    @Synchronized fun faceFor(file: String, refs: List<FloatArray>): FloatArray? =
+        readableDatabase.rawQuery("SELECT feature FROM face WHERE file=?", arrayOf(file)).use { c ->
+            var best: FloatArray? = null; var bs = -1f
+            while (c.moveToNext()) { val f = unpack(c.getBlob(0)); val s = refs.maxOfOrNull { dot(it, f) } ?: 0f; if (s > bs) { bs = s; best = f } }
+            best }
+
+    /** Every scanned photo, in the order it was scanned. */
+    @Synchronized fun all(): List<Hit> =
+        readableDatabase.rawQuery("SELECT id,name FROM file ORDER BY rowid", null).use { c ->
+            val out = ArrayList<Hit>(); while (c.moveToNext()) out.add(Hit(c.getString(0), c.getString(1), 0f)); out }
+
+    @Synchronized fun thumb(id: String): ByteArray? =
+        readableDatabase.rawQuery("SELECT thumb FROM file WHERE id=?", arrayOf(id)).use { if (it.moveToFirst()) it.getBlob(0) else null }
+
+    @Synchronized fun crop(rowid: Long): ByteArray? =
+        readableDatabase.rawQuery("SELECT crop FROM face WHERE rowid=?", arrayOf(rowid.toString())).use { if (it.moveToFirst()) it.getBlob(0) else null }
+
+    @Synchronized private fun faceRows(): List<FaceRow> =
+        readableDatabase.rawQuery("SELECT rowid,file,feature,size FROM face", null).use { c ->
+            val out = ArrayList<FaceRow>()
+            while (c.moveToNext()) out.add(FaceRow(c.getLong(0), c.getString(1), unpack(c.getBlob(2)), c.getFloat(3)))
+            out }
+
+    /** Groups faces into people by their average face, as the Windows app does. Only people in two or more photos are kept. */
+    fun people(): List<Person> {
+        class Cl(var sum: FloatArray, var cen: FloatArray, val files: HashSet<String>, val cover: Long, var n: Int)
+        val cls = ArrayList<Cl>()
+        for (r in faceRows().filter { it.size >= 32 }.sortedByDescending { it.size }) {
+            var best: Cl? = null; var bs = 0.50f
+            for (c in cls) { if (r.file in c.files) continue; val s = dot(c.cen, r.feature); if (s >= bs) { bs = s; best = c } }
+            if (best == null) cls.add(Cl(r.feature.copyOf(), r.feature, hashSetOf(r.file), r.rowid, 1))
+            else {
+                for (k in best.sum.indices) best.sum[k] += r.feature[k]
+                val len = Math.sqrt(best.sum.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-8f)
+                best.cen = FloatArray(best.sum.size) { best.sum[it] / len }
+                best.files.add(r.file); best.n++
+            }
+        }
+        return cls.filter { it.files.size >= 2 }.sortedByDescending { it.files.size }.take(150)
+            .map { Person(it.files.toList(), it.cen, it.cover, it.n) }
+    }
+
+    private fun pack(v: FloatArray): ByteArray { val b = ByteBuffer.allocate(v.size * 4); v.forEach { b.putFloat(it) }; return b.array() }
+    private fun unpack(b: ByteArray): FloatArray { val bb = ByteBuffer.wrap(b); return FloatArray(b.size / 4) { bb.getFloat() } }
+}

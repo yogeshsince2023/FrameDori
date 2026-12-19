@@ -1,0 +1,8 @@
+drive.key
+local.properties
+build/
+.gradle/
+app/build/
+*.apk
+.gradle-home/
+.gradle-tmp/

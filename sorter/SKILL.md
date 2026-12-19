@@ -1,0 +1,260 @@
+---
+name: media-autofilter
+description: Sort, filter and edit raw videos and photos locally. Groups people by face; sorts by platform shape (Reels, Shorts, TikTok, Instagram feed, YouTube, Facebook, LinkedIn) into the platform folders the user made (instagram, facebook, youtube...); filters by person, ratio, orientation, resolution, length, audio, people count and date; edits videos for posting with face-aimed crop, word-by-word captions, hook text, music, post caption and hashtags. Use when the user names a raw/footage folder or says: "set up media-autofilter", "sort my videos into the instagram/youtube folders", "find all clips of Priya", "videos that fit Instagram", "facebook only takes 16:9", "organize by person", "add captions and music to these reels", "make this ready for instagram".
+---
+
+
+# Media AutoFilter
+
+Sorts a folder of raw videos and photos by person and by platform shape, and edits videos for posting. Everything runs on this computer; nothing is uploaded. Face models: YuNet (detect, MIT) and SFace (match, Apache-2.0), both fine for commercial work.
+
+## Run commands
+
+`<skill>` is this skill's folder: the base directory shown when the skill loaded (normally `C:/Users/<name>/.claude/skills/media-autofilter`). Write it out in full, in quotes, with forward slashes. In this file, `RUN x.py` means:
+
+```bash
+uv run -q --project "<skill>" python "<skill>/x.py"
+```
+
+For example: `uv run -q --project "C:/Users/asha/.claude/skills/media-autofilter" python "C:/Users/asha/.claude/skills/media-autofilter/cli.py" scan "D:/Shoots/Client A"`.
+
+Every command prints JSON on stdout. Progress lines go to stderr; add `2>/dev/null` (Git Bash) or `2>$null` (PowerShell) to hide them. On error it prints `{"error": "..."}` and exits 1. Tell the user the error in plain words, then follow **When something fails** below.
+
+Each source folder has its own library (scan results, face groups, names) in `%LOCALAPPDATA%\Video AutoFilter` (Mac: `~/Library/Application Support/Video AutoFilter`). Deleting it only loses scan results and names; videos are never stored there.
+
+Ask the user for the folder path the first time. If they mention platform folders, check that the folders exist inside it.
+
+## First-time setup (Windows)
+
+Do this once, the first time the skill is used on a computer, or whenever `doctor` says something is missing. Tell the user in one message what will be installed: **uv** (it manages Python and its packages), **FFmpeg** (video), Python 3.12 and about 300 MB of packages inside the skill folder. Wait for their yes. Their yes also covers winget's source and package agreement prompts.
+
+1. Check what is there already:
+   ```bash
+   uv --version
+   ffmpeg -version
+   ```
+2. Install what is missing:
+   ```bash
+   winget install --id astral-sh.uv -e --accept-source-agreements --accept-package-agreements
+   winget install --id Gyan.FFmpeg -e --accept-source-agreements --accept-package-agreements
+   ```
+   New programs are not on this terminal's PATH until Claude Code restarts. The scripts find a winget FFmpeg by themselves. For uv, if `uv --version` still fails, look for it and call it by its full path for the rest of the session:
+   ```bash
+   ls "$LOCALAPPDATA"/Microsoft/WinGet/Links/uv.exe "$LOCALAPPDATA"/Microsoft/WinGet/Packages/astral-sh.uv*/uv.exe ~/.local/bin/uv.exe 2>/dev/null
+   ```
+   If none is there, ask the user to close and reopen Claude Code, then continue from step 3. If winget itself is missing (old Windows 10), ask the user to install "App Installer" from the Microsoft Store.
+3. Install Python and the packages into the skill folder (uses the versions pinned in `uv.lock`):
+   ```bash
+   uv sync --project "<skill>"
+   ```
+4. Check everything with a real scan, sort and render of a generated test clip:
+   ```bash
+   RUN doctor.py
+   ```
+   `"ready": true` means done. Otherwise each failed check has a `fix`: apply it and run `doctor.py` again.
+5. Tell the user it is ready, and how to use it: give a folder path and ask, for example, "sort these into my instagram and youtube folders" or "find all clips of Priya".
+
+Mac (not tested yet): the same steps with `brew install uv ffmpeg` in place of winget. If Homebrew is missing, stop and ask the user to install it from https://brew.sh.
+
+## When something fails
+
+Keep the user's work safe while fixing. The rules:
+
+- **Never** move, edit or delete the user's source videos or photos. Never delete their platform folders or earlier copies.
+- Fix problems inside the skill folder only. Do not install system-wide Python packages, and do not change other programs' settings.
+- Do not upgrade packages to fix a bug. `uv.lock` pins the versions that were tested.
+
+**Normal fallbacks, not errors.** Mention them only if the user asks:
+
+| What happens | Why |
+|---|---|
+| Speech runs on the CPU | No usable NVIDIA GPU. It is slower but gives the same result |
+| `crop_aimed_at_face: false` | No face found; the crop is centred. Suggest `"fit": "blur"` if people get cut off |
+| The first caption job pauses for a download | The speech model (about 150 MB) downloads once |
+| `needs_crop` lists files | Their shape fits no platform. They stay in the raw folder. This is by design |
+
+**Fix procedure** for anything else:
+
+1. Read the error. Run `RUN doctor.py` and apply the `fix` of each failed check.
+2. Known problems:
+
+   | Error | Fix |
+   |---|---|
+   | `uv` or `ffmpeg` not found | Setup step 2, then use the full uv path or restart Claude Code |
+   | `ModuleNotFoundError`, DLL load failed, broken package | `uv sync --project "<skill>" --reinstall` |
+   | `ffmpeg failed` with `No such filter` | The FFmpeg build is too small: `winget install --id Gyan.FFmpeg -e`, and make sure it comes first on PATH |
+   | `Output check failed` | Read the plan: trim past the end of the clip, or a broken source file. Fix the plan and render again |
+   | `database is locked` | Another scan of the same folder is running (a second terminal). Wait for it, then retry |
+   | Permission denied when copying | The target folder is read-only, or a file is open in another program. Tell the user |
+   | A file listed in `issues` | That file is damaged or still downloading (phone or cloud folders). The other files are fine. Retry later |
+   | `Copies need X GB but the drive has Y GB free` | Tell the user. Nothing was copied |
+
+3. If it is a bug in the scripts, fix it with the smallest change in the skill folder. Then:
+   - run `RUN test_library.py` (must print `all checks passed`) and `RUN doctor.py` (must print `"ready": true`);
+   - retry the user's task;
+   - add a dated line to `<skill>/CHANGES.md`: what failed, the error, and what you changed, so the skill's owner can merge the fix into the next version.
+4. If you cannot fix it, say what failed, what you tried, and that nothing of theirs was changed.
+
+## Sort into platform folders (the main job)
+
+The user puts raw videos in one folder and makes empty folders inside it named after platforms: `instagram`, `facebook`, `youtube`, `tiktok`, `linkedin` (any case; `insta`, `ig`, `fb`, `yt`, `tt` also work). `sort` scans the folder, then copies each video into ONE folder:
+
+- the platform folder, when the video fits only that platform;
+- a combined folder `instagram + facebook` when it fits several (made only when needed, no duplicate copies);
+- `all platforms` when it fits every platform and there are 3 or more.
+
+Videos that fit no platform are not copied. They come back in `needs_crop`; tell the user they stay in the raw folder.
+
+Default shapes: instagram 9:16 4:5 1:1 · facebook 9:16 4:5 1:1 16:9 · youtube 16:9 9:16 (Shorts) · tiktok 9:16 · linkedin 1:1 4:5 16:9.
+
+```bash
+RUN cli.py sort "D:/Shoots/Client A" --dry-run 2>/dev/null   # show the plan first
+RUN cli.py sort "D:/Shoots/Client A" 2>/dev/null             # copy
+```
+
+Turn chat requests into options:
+
+| User says | Option |
+|---|---|
+| "facebook only 16:9" | `--rule facebook=16:9` (replaces the defaults) |
+| "instagram also takes 3:4" | `--also instagram=3:4` |
+| "also sort for snapchat, vertical only" | `--rule snapchat=9:16` (a new platform; its folder is made on first copy) |
+| "just instagram and youtube" | `--platforms instagram,youtube` |
+| "only videos with Priya" / any other filter | the filters below, e.g. `--person Priya` |
+| "sort the photos too" | `--type all` (photos and videos together; `--type photo` for photos only; default is videos only) |
+| "include the duplicates" | `--keep-duplicates` |
+| "include the dark / blurry ones" | `--keep-low-quality` |
+| "keep sorting new files as they arrive" | `--watch 60` (checks every 60 s until stopped; run it in the background; each round prints one JSON answer) |
+
+For more than ~20 files, run `--dry-run` first and show the plan (folder, count) before copying. Copies are never moved or overwritten. A re-run skips files already in their folder (same name and size), so it is safe to run again after adding videos. The platform folders and combined folders are never scanned as raw footage. Rules are not saved: pass them again on every run. A rule change between runs does not move earlier copies.
+
+Sort skips two kinds of file by default and reports them: identical duplicates (`duplicates`: the copy dropped and the file it matches; of identical files the shortest name is kept) and videos that are black or out of focus (`low_quality`, with `dark` or `blurry`). Tell the user how many were skipped. `find` shows each video's `problem` and `find --best` lists the sharpest first. Photos are never flagged for quality.
+
+After copying, reply with each folder as a clickable link (its `path`), its `copied` count, and the `needs_crop` list. `issues` lists files that failed. It stops before copying if the drive lacks space.
+
+## Workflow
+
+1. **Scan** the folder. It covers subfolders, videos and photos (including iPhone HEIC). A re-scan only analyzes new or changed files. Speed: video about 6 s per minute of footage; photos about 1 per second on a network or cloud drive and several per second on a local disk. **Run a big scan in the background and check on it**: a command that waits more than about 2 minutes can time out in some tools. Progress goes to stderr, so send it to a log file and read its last line (`Scanning 120 of 1751`). When the scan ends it prints a JSON summary, after a last "Grouping faces into people" step.
+   ```bash
+   RUN cli.py scan "D:/Shoots/Client A" > "D:/Shoots/scan.json" 2> "D:/Shoots/scan.log"
+   ```
+   Do not start a second scan of the same folder while one is running. If a scan is stopped, run it again: finished files are skipped.
+   Report the counts, and any `issues` (files that could not be read).
+
+2. **Find or name people.** Pick the way that fits:
+   - **The user has a photo of the person (best: it costs no tokens):** `match` compares that face with every face in the library and files the matches under the name you give. Use a clear, real, front-facing photo (a screenshot of a stylised or AI-made picture matches real photos badly). Add more photos of the same person with `--also` for better results.
+     ```bash
+     RUN cli.py match "D:/Shoots/Client A" "C:/ref/priya.jpg" "Priya" --also "C:/ref/priya2.jpg" 2>/dev/null
+     ```
+     It prints `files` (how many files the person is in) and `weakest` (the lowest match score kept). Then use `find`/`export --person Priya`. Always look at the result before telling the user it is right: export to a folder, or look at a few matches. If the user says too many are wrong, run it again with `--threshold 0.6`. If too few, `--threshold 0.42`. The default is 0.50. A second `match` with the same name replaces the first.
+   - **No photo:** list the groups, export their portraits, look at them and ask the user who each one is.
+     ```bash
+     RUN cli.py people "D:/Shoots/Client A" --portraits "<raw>/edited/_portraits" 2>/dev/null
+     ```
+     Read each `portrait` file with the Read tool so you and the user can see the face, then:
+     ```bash
+     RUN cli.py name  "D:/Shoots/Client A" 3 "Priya"
+     RUN cli.py merge "D:/Shoots/Client A" 7 --into 3     # two groups are the same person
+     ```
+     `people` hides faces seen in only one file (crowd extras); add `--min-files 1` to show them. Merge only when the user confirms, or the portraits are clearly the same person. Merging cannot be undone.
+   Group numbers can change after a later scan finds new files, unless the group was named, merged or matched: those are kept. Name people before relying on numbers.
+
+3. **Find** the files that match the request. Show the user the count and a short list before exporting:
+   ```bash
+   RUN cli.py find "D:/Shoots/Client A" --person Priya --preset reels --min-res 1080 2>/dev/null
+   ```
+
+4. **Export** the matches. This only copies or links; the source files are never moved, changed or deleted, and existing files are never overwritten (name clashes get ` (2)`):
+   ```bash
+   RUN cli.py export "D:/Shoots/Client A" --to "D:/Shoots/Client A - picks" --person Priya --preset reels 2>/dev/null
+   ```
+   Folder layout: `--by ratio` gives `9x16/`, `4x5/`…; `--by person` gives `Person 03 - Priya/`; `--by person/ratio` gives both. The default is `person/ratio` when `--person` is given, else `ratio`. A file with several people goes into each person's folder.
+   Copy is the default. `--link` makes hard links: instant and no extra disk space, but the source and the export must be on the same drive (it falls back to copying otherwise), and editing a linked file edits the original. Offer `--link` only for big footage when the user won't edit the exports in place.
+
+## Filters
+
+`find`, `export` and `sort` take any mix of these, combined with AND:
+
+| Option | Meaning |
+|---|---|
+| `--person NAME_OR_ID` | Repeat for files containing all of them (`--person Priya --person Raj` = both in frame) |
+| `--preset reels` | 9:16 (Reels, Shorts, TikTok, Stories) |
+| `--preset feed` | 1:1 or 4:5 (Instagram feed) |
+| `--preset youtube` | 16:9 |
+| `--preset facebook` | 1:1, 4:5, 16:9 or 9:16 |
+| `--ratio 4:5` | One exact shape: `9:16 2:3 3:4 4:5 1:1 3:2 4:3 16:9 1.91:1 21:9` |
+| `--orientation portrait\|landscape\|square` | Any shape in that direction. Use it for "vertical" when near-9:16 files should count too |
+| `--type video\|photo` | |
+| `--min-res 1080` | Shortest side in pixels (720 = HD, 1080 = Full HD, 2160 = 4K) |
+| `--min-len 15 --max-len 60` | Video length in seconds |
+| `--audio yes\|no` | Videos with or without a sound track (photos match neither) |
+| `--people none\|solo\|group` | 0, exactly 1, or 2+ faces found |
+| `--since 2024-05-01 --until 2024-05-31` | Capture date from EXIF or video metadata, else the file date |
+| `--name text` | Path contains text (subfolder or file name) |
+| `--limit N` | `find` only. Default 200. `total` always gives the full count |
+
+## How shapes are judged
+
+- A file snaps to a standard shape when it is within 3% of it (1920x1088 counts as 16:9). Otherwise it keeps its exact ratio, e.g. `135:256` for 2160x4096. Those files need a crop before posting. Mention it when the user asks for a platform and such files exist: `--orientation portrait` finds them.
+- Rotation from phones (video rotation metadata, photo EXIF orientation) and non-square pixels are applied. `pixels` in the output is the display size.
+- Presets check shape only. Platform limits on length, file size and codec are not checked. Say so if the user is about to upload.
+
+## Face groups: what to tell the user
+
+- Every clear face is stored once, then all of them are grouped together at the end of the scan: a face joins the group whose average face is closest. Matching a reference photo (`match`) compares against each stored face, which is more exact than using the groups.
+- Videos are checked at the first frame and then about every 2 seconds. Photos are checked at up to 2400 px on the long side. Backs of heads and faces smaller than about 24 px are not used. Side views only join a person who is also seen from the front. So someone seen only in profile, only for a moment, or tiny in a crowd shot may be missing. Say so when the user asks for "all" photos of someone.
+- If one person shows up as two groups, merge them. If a group mixes two people, tell the user. There is no split command yet, so leave that group out of filters.
+- Faces are personal data. Keep libraries per client. Do not copy portraits outside the project unless the user asks.
+
+## Google Drive and other cloud folders
+
+The skill reads folders on this computer. It cannot open a web link. For a Google Drive folder the user shares:
+1. Install Drive for Desktop (https://www.google.com/drive/download/), sign in, and in its preferences choose **Stream files** (not Mirror), so the files are not all stored on the PC.
+2. If the folder was shared with the user, open the link in a browser, click the folder name, choose Organize, then Add shortcut, My Drive.
+3. The folder then appears under `G:/My Drive`. A shortcut shows up there as a `.lnk` file that cannot be opened as a folder. Its real path is under `G:/.shortcut-targets-by-id/<id>/<folder name>`: read the `.lnk` target (PowerShell `(New-Object -ComObject WScript.Shell).CreateShortcut("G:\My Drive\<name>.lnk").TargetPath`) or list `G:/.shortcut-targets-by-id`.
+4. Use that path as the folder. Check the free disk space first: Drive caches what it streams, and big photos (about 20 MB each) add up. Write exports to a drive with free space, never into the shared Drive folder.
+5. The first scan downloads every photo, so it is slow; later searches are instant.
+
+## Edit for posting (captions, text, music, post caption)
+
+Runs on this PC with FFmpeg and faster-whisper. Source videos are only read. Put finished posts in an `edited` folder inside the raw folder (`<raw>/edited/<platform>/`); scans and sorts skip that folder. Keep one job folder per video for its words, plan and captions, e.g. `<raw>/edited/_jobs/<video name>/`.
+
+1. **Transcribe** (skip for videos with no speech; it reports `has_audio`):
+   ```bash
+   RUN edit.py transcribe "<video>" --job "<job>" 2>/dev/null
+   ```
+   It returns the full `text`, `language`, `seconds` and `shape`, and writes `<job>/words.json`. About 7 s for 15 s of speech on an NVIDIA GPU, a few times slower on CPU. The default model is `base`. For Hindi, Hinglish or noisy audio use `--model small` or `--model medium` (a one-time download of about 0.5 or 1.5 GB). Ask before the first download. Fix misheard words (names, brands) by editing the `word` values in words.json. Never change the times.
+
+2. **Write the script.** From the transcript (or, for silent clips, from what is in the shot), write:
+   - a hook for the first 2-3 s, at most 6 words, as a `texts` entry at `top`;
+   - optional on-screen points for silent clips (`center`), each shown long enough to read (about 0.4 s per word, 1.5 s minimum);
+   - the post caption and hashtags in `<job>/post.txt`. Match the platform: a short hook line for Instagram and TikTok, a title plus description for YouTube.
+   Use the client's words and facts only. Never invent claims, prices or results.
+
+3. **Write `<job>/plan.json`.** Every key is checked; unknown keys are an error.
+   ```json
+   {"source": "D:/Shoots/A/instagram/IMG_1.mov", "shape": "9:16", "fit": "crop",
+    "trim": [2.5, 31], "captions": "bold", "words_per_line": 3,
+    "texts": [{"text": "3 mistakes killing your sales", "start": 0, "end": 2.5, "at": "top"}],
+    "music": {"file": "D:/Music/track.mp3", "volume": 0.18}, "original_audio": true}
+   ```
+   | Key | Use |
+   |---|---|
+   | `shape` | Output shape. Pick from the platform folder: instagram/tiktok reels 9:16, feed 4:5, youtube 16:9 (Shorts 9:16). Default: the source's shape |
+   | `fit` | `crop` fills the frame and aims at the main face (falls back to centre). `blur` shows the whole frame on a blurred copy: use it when a crop would cut people or text, e.g. 16:9 group shots into 9:16 |
+   | `trim` | Seconds to keep. `texts` times count from the start of the kept part |
+   | `captions` | `bold`: big uppercase words, each turns yellow as spoken (Reels/Shorts style). `clean`: plain white on a dark box (YouTube, LinkedIn). `none` |
+   | `music` | A track file the user owns or licensed. Ducked under speech, faded in and out, looped if short. `volume` default 0.18 with speech, 0.8 without |
+   | `original_audio` | `false` mutes the clip's own sound (wind, crowd noise) |
+
+4. **Render**:
+   ```bash
+   RUN edit.py render "<job>/plan.json" --out "<raw>/edited/instagram/IMG_1.mp4" 2>/dev/null
+   ```
+   It outputs H.264/AAC MP4 at 1080 on the short side, with loudness normalized to about -14 LUFS. It checks that the output's size and length match the plan. It writes `<name>_preview.jpg`, 4 frames side by side. **Read the preview** before telling the user it is done: check that faces are in frame, the captions are readable and the hook is not covering a face. If not, change the plan and render again. Rendering is about 2x faster than real time on CPU.
+
+**Music:** never download music or use a track the user did not provide. Ask for a folder of their licensed tracks, or render without music. Pick a track by mood from its file name and tell the user which one you used.
+
+**Batches:** for many videos, do steps 1-4 for one, show the preview to the user, and continue with the rest after they agree to the style.
+
+Limits: one fixed crop per clip; it does not follow a person moving across the frame. Speech is not edited: there are no jump cuts and no filler removal. There is no voiceover.

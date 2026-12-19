@@ -1,0 +1,476 @@
+"""Video AutoFilter desktop application."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
+import os
+import shutil
+import sys
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from PIL import Image, ImageTk
+import cli
+from library import DATA, HERE, NAMES, PLATFORMS, PRESETS, connect, export, merge, platform_key, scan, where
+
+class Progress:
+    """File-like that turns the command line's progress text into status-bar updates."""
+    def __init__(self, send):
+        self.send = send
+    def write(self, text):
+        if text.strip():
+            self.send(text.strip())
+    def flush(self):
+        pass
+
+def run_cli(args, send=lambda text: None):
+    """Run one command of cli.py in this process and return its JSON answer (an {"error": ...} dict on failure)."""
+    out = StringIO()
+    try:
+        with redirect_stdout(out), redirect_stderr(Progress(send)):
+            cli.main([str(a) for a in args])
+    except SystemExit:
+        pass  # cli.fail() already printed the error as JSON
+    try:
+        return json.loads(out.getvalue())
+    except ValueError:
+        return {"error": "The command gave no answer."}
+
+def photo(blob, size):
+    picture = Image.open(BytesIO(blob))
+    picture.thumbnail((size, size))
+    return ImageTk.PhotoImage(picture)
+
+class LibraryWindow:
+    def __init__(self, window):
+        self.root = window
+        window.title("Video AutoFilter")
+        window.geometry("1170x760")
+        window.minsize(900, 560)
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure(".", font=("Segoe UI", 10), background="#f5f6f3", foreground="#202825")
+        style.configure("Treeview", fieldbackground="white", background="white", rowheight=58)
+        style.configure("Treeview.Heading", padding=6)
+        style.map("Treeview", background=[("selected", "#205c50")], foreground=[("selected", "white")])
+        style.configure("TButton", padding=(10, 6))
+        style.configure("Title.TLabel", font=("Segoe UI Semibold", 23))
+        self.events = Queue()
+        self.stop = Event()
+        self.busy = False
+        self.watching = None
+        self.closing = False
+        self.db = None
+        self.page = 0
+        self.person = 0
+        self.images = []
+        self.faces = []
+        self.issues = []
+        self.status = tk.StringVar(value="Choose a folder to index its videos.")
+        self.stats = tk.StringVar()
+        body = ttk.Frame(window, padding=18)
+        body.pack(expand=True, fill="both")
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        ttk.Label(top, text="Video AutoFilter", style="Title.TLabel").pack(side="left")
+        self.folder_btn = self.button(top, "Choose folder…", self.choose, "right")
+        self.sort_btn = self.button(top, "Sort into platforms…", self.sort_dialog, "right")
+        self.watch_btn = self.button(top, "Stop watching", self.stop_watching, "right")
+        self.scan_btn = self.button(top, "Scan folder", self.start_scan, "right")
+        self.stop_btn = self.button(top, "Stop scan", self.stop.set, "right")
+        self.source = ttk.Label(body)
+        self.source.pack(anchor="w")
+        ttk.Label(body, textvariable=self.stats, padding=(0,12)).pack(anchor="w")
+        mid = ttk.Panedwindow(body, orient="horizontal")
+        mid.pack(fill="both", expand=True)
+        left, right = ttk.Frame(mid, padding=(0,0,12,0)), ttk.Frame(mid)
+        mid.add(left, weight=1)
+        mid.add(right, weight=4)
+        ttk.Label(left, text="People", font=("Segoe UI Semibold",14)).pack(anchor="w", pady=(0,8))
+        actions = ttk.Frame(left)
+        actions.pack(side="bottom", fill="x", pady=6)
+        self.match_btn = self.button(actions,"Find by photo…",self.find_by_photo)
+        self.rename_btn = self.button(actions,"Rename…",self.rename)
+        self.merge_btn = self.button(actions,"Merge…",self.merge)
+        self.people = self.tree(left, ("clips",), ("Person","Clips"), (150,45), "browse")
+        self.people.bind("<<TreeviewSelect>>", self.choose_person)
+        filters = ttk.Frame(right)
+        filters.pack(fill="x", pady=(0,8))
+        self.format = self.combo(filters, "Compatibility", [label for label, _ in PRESETS.values()])
+        self.ratio = self.combo(filters, "Display ratio", ["Any ratio"])
+        self.kind = self.combo(filters, "Type", ["Photos and videos", "Videos", "Photos"])
+        self.videos = self.tree(right, ("ratio","dimensions","time","people"), ("File","Ratio","Pixels","Length","People"),
+                                (235,65,96,65,145),"extended")
+        self.videos.bind("<Double-1>", self.open_video)
+        self.videos.bind("<Return>", self.open_video)
+        self.videos.bind("<<TreeviewSelect>>", lambda e:self.buttons())
+        pages = ttk.Frame(right)
+        pages.pack(fill="x", pady=6)
+        self.prev_btn=self.button(pages,"Previous",lambda:self.turn(-1))
+        self.next_btn=self.button(pages,"Next",lambda:self.turn(1))
+        self.page_label=ttk.Label(pages)
+        self.page_label.pack(side="left", padx=8)
+        self.copy_btn=self.button(pages,"Copy selected…",self.copy,"right")
+        foot = ttk.Frame(body)
+        foot.pack(fill="x")
+        self.error_btn=self.button(foot,"View issues",self.show_issues,"right")
+        ttk.Label(foot,textvariable=self.status,wraplength=770).pack(side="left")
+        saved = DATA/"last-folder.txt"
+        initial = Path(saved.read_text(encoding="utf-8")) if saved.exists() else HERE.parent/"raw"
+        if initial.is_dir():
+            self.load(initial)
+        else:
+            self.buttons()
+        window.protocol("WM_DELETE_WINDOW",self.close)
+        window.after(100,self.poll)
+
+    def button(self, frame, label, action, side="left"):
+        b=ttk.Button(frame,text=label,command=action)
+        b.pack(side=side,padx=2)
+        return b
+
+    def combo(self, frame, label, values):
+        box=ttk.Frame(frame)
+        box.pack(side="left",padx=(0,10))
+        ttk.Label(box,text=label).pack(anchor="w")
+        c=ttk.Combobox(box,values=values,state="readonly",width=24)
+        c.current(0)
+        c.pack()
+        c.bind("<<ComboboxSelected>>",lambda e:self.refresh_videos())
+        return c
+
+    def tree(self, frame, cols, labels, widths, mode):
+        box=ttk.Frame(frame)
+        box.pack(fill="both",expand=True)
+        tree=ttk.Treeview(box,columns=cols,selectmode=mode)
+        for c,label,width in zip(("#0",*cols),labels,widths):
+            tree.heading(c,text=label,anchor="w")
+            tree.column(c,width=width,minwidth=38,stretch=c in ("#0","people"))
+        bar=ttk.Scrollbar(box,command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right",fill="y")
+        tree.pack(fill="both",expand=True)
+        return tree
+
+    def load(self, folder):
+        self.folder=folder.resolve()
+        if self.db: self.db.close()
+        self.db=connect(self.folder)
+        self.person=self.page=0
+        self.issues=[]
+        self.source.config(text=str(self.folder))
+        self.format.current(0)
+        self.ratio.current(0)
+        self.kind.current(0)
+        self.reload()
+        self.status.set("Select clips to copy. Double-click a clip to play it." if self.total else "Scan this folder to find videos.")
+
+    def choose(self):
+        path=filedialog.askdirectory(title="Choose a video folder")
+        if path:
+            self.load(Path(path))
+            (DATA/"last-folder.txt").write_text(str(self.folder),encoding="utf-8")
+            self.start_scan()
+
+    def reload(self):
+        self.people.delete(*self.people.get_children())
+        self.faces.clear()
+        self.total=self.db.execute("SELECT count(*) FROM video").fetchone()[0]
+        self.people.insert("","end","0",text="All people",values=(self.total,))
+        rows=self.db.execute("SELECT p.*,count(a.video) clips FROM person p JOIN appearance a ON p.id=a.person "
+                             "GROUP BY p.id HAVING clips>=2 OR p.pinned=1 ORDER BY p.pinned DESC, clips DESC, p.id").fetchall()
+        if not rows:  # a small folder: nobody appears twice, so show everyone
+            rows=self.db.execute("SELECT p.*,count(a.video) clips FROM person p JOIN appearance a ON p.id=a.person "
+                                 "GROUP BY p.id ORDER BY clips DESC, p.id").fetchall()
+        for r in rows:
+            img=photo(r["portrait"],44)
+            self.faces.append(img)
+            self.people.insert("","end",str(r["id"]),text=r["name"],image=img,values=(r["clips"],))
+        if not self.people.exists(str(self.person)): self.person=0
+        self.people.selection_set(str(self.person))
+        ratios=[r[0] for r in self.db.execute("SELECT DISTINCT bucket FROM video ORDER BY bucket")]
+        self.ratio.configure(values=["Any ratio",*ratios])
+        if self.ratio.get() not in ratios: self.ratio.current(0)
+        c=self.db.execute("SELECT count(*) n,sum(kind='video') v,sum(kind='photo') p,sum(width<height) vert,"
+                          "sum(width>height) land FROM video").fetchone()
+        self.stats.set(f"{c['v'] or 0} videos     ·     {c['p'] or 0} photos     ·     {len(rows)} people groups"
+                       f"     ·     {c['vert'] or 0} vertical     ·     {c['land'] or 0} landscape")
+        self.refresh_videos()
+
+    def choose_person(self,event=None):
+        selected=self.people.selection()
+        if selected and int(selected[0])!=self.person:
+            self.person=int(selected[0])
+            self.refresh_videos()
+
+    def turn(self,n):
+        self.page+=n
+        self.refresh_videos(reset=False)
+
+    def refresh_videos(self,reset=True):
+        if not self.db: return
+        if reset: self.page=0
+        clause,args=where(people=[self.person] if self.person else [], preset=list(PRESETS)[self.format.current()],
+                          ratio=self.ratio.get() if self.ratio.current()>0 else None,
+                          kind=[None,"video","photo"][self.kind.current()])
+        self.matches=self.db.execute("SELECT count(*) FROM video"+clause,args).fetchone()[0]
+        self.videos.delete(*self.videos.get_children())
+        self.images.clear()
+        for r in self.db.execute(f"SELECT video.*, {NAMES} FROM video"+clause+" ORDER BY path LIMIT 100 OFFSET ?",[*args,self.page*100]):
+            img=photo(r["thumbnail"],54)
+            self.images.append(img)
+            secs=int(r["duration"]) if r["duration"] is not None else None
+            time=f"{secs//60}:{secs%60:02}" if secs is not None else "—"
+            self.videos.insert("","end",str(r["id"]),text=str(Path(r["path"]).relative_to(self.folder)),image=img,
+                               values=(r["bucket"],f'{r["width"]}×{r["height"]}',time,r["names"] or "—"))
+        self.page_label.config(text=f"{self.page*100+1}–{min(self.page*100+100,self.matches)} of {self.matches}" if self.matches else "No matching videos")
+        self.buttons()
+
+    def buttons(self):
+        idle=not self.busy
+        for btn,enabled in [(self.folder_btn,idle),(self.scan_btn,idle and self.db),(self.sort_btn,idle and self.db),(self.watch_btn,bool(self.watching)),(self.match_btn,idle and self.db),(self.stop_btn,self.busy and self.job=="scan"),
+                            (self.rename_btn,idle and self.person),(self.merge_btn,idle and self.person and len(self.faces)>1),
+                            (self.copy_btn,idle and self.videos.selection()),(self.prev_btn,self.page>0),
+                            (self.next_btn,(self.page+1)*100<getattr(self,"matches",0)),(self.error_btn,self.issues)]:
+            btn.state(["!disabled" if enabled else "disabled"])
+
+    def rename(self):
+        name=simpledialog.askstring("Rename person","Name",initialvalue=self.people.item(str(self.person),"text"))
+        if name and name.strip():
+            with self.db: self.db.execute("UPDATE person SET name=?, pinned=1 WHERE id=?",(name.strip(),self.person))
+            self.reload()
+
+    def merge(self):
+        source=self.person
+        dialog=tk.Toplevel(self.root)
+        dialog.title("Merge person groups")
+        dialog.transient(self.root)
+        ttk.Label(dialog,text=f'Combine {self.people.item(str(source),"text")} with',padding=12).pack()
+        candidates={f'{r[1]} (#{r[0]})':r[0] for r in self.db.execute("SELECT id,name FROM person WHERE id!=? ORDER BY name",(source,))}
+        choice=ttk.Combobox(dialog,state="readonly",values=list(candidates),width=32)
+        choice.pack(padx=12,pady=6)
+        def apply():
+            target=candidates.get(choice.get())
+            if target is None: return
+            merge(self.db,source,target)
+            self.person=target
+            dialog.destroy()
+            self.reload()
+        ttk.Button(dialog,text="Merge into selected group",command=apply).pack(pady=10)
+        dialog.grab_set()
+
+    def open_video(self,event):
+        if event.type==tk.EventType.ButtonPress and not self.videos.identify_row(event.y): return
+        selected=self.videos.selection()
+        if selected:
+            path=self.db.execute("SELECT path FROM video WHERE id=?",(selected[0],)).fetchone()
+            try: os.startfile(path[0])
+            except OSError as exc: messagebox.showerror("Open video",str(exc))
+
+    def background(self,job,work):
+        self.busy=True
+        self.job=job
+        self.stop.clear()
+        self.issues=[]
+        self.buttons()
+        def run():
+            try: result=work()
+            except Exception as exc: result=("Operation failed",[str(exc)])
+            self.events.put(("done",result))
+        Thread(target=run,daemon=True).start()
+
+    def start_scan(self):
+        def run():
+            issues=scan(self.folder,lambda msg:self.events.put(("progress",msg)),self.stop)
+            return ("Scan stopped" if self.stop.is_set() else "Scan complete",issues)
+        self.status.set("Finding videos…")
+        self.background("scan",run)
+
+    def copy(self):
+        ids=[int(i) for i in self.videos.selection()]
+        destination=filedialog.askdirectory(title="Choose destination for organized copies")
+        if not destination: return
+        folder,person=self.folder,self.person
+        def run():
+            # The export runs on its own connection: sqlite3 objects stay on their creating thread.
+            from contextlib import closing
+            with closing(connect(folder)) as db:
+                done,issues=export(db,ids,Path(destination),by="person/ratio" if person else "ratio",
+                                   only={person} if person else (),report=lambda m:self.events.put(("progress",m)))
+            return (f"Copied {len(done)} of {len(ids)} files to {Path(destination).resolve()}",issues)
+        self.background("copy",run)
+
+    def find_by_photo(self):
+        photos=filedialog.askopenfilenames(title="Choose clear photos of ONE person (more photos = better matches)",
+                                           filetypes=[("Photos","*.jpg *.jpeg *.png *.webp *.bmp *.heic"),("All files","*.*")])
+        if not photos: return
+        name=simpledialog.askstring("Find by photo","Name for this person",parent=self.root)
+        if not name or not name.strip(): return
+        folder=self.folder
+        def run():
+            args=["match",folder,photos[0],name.strip()]
+            for extra in photos[1:]: args+=["--also",extra]
+            result=run_cli(args,lambda m:self.events.put(("progress",m)))
+            if "error" in result: return ("Find by photo failed",[result["error"]])
+            self.found=result["person"]
+            return (f"Found {result['files']} files with {name.strip()} (weakest match {result['weakest']}). "
+                    "Check them in the list; use a clearer photo if some are wrong.",[])
+        self.status.set("Comparing the face with every face in this folder…")
+        self.background("match",run)
+
+    def sort_dialog(self):
+        existing={platform_key(d.name) for d in self.folder.iterdir() if d.is_dir()} - {None}
+        d=tk.Toplevel(self.root)
+        d.title("Sort into platform folders")
+        d.transient(self.root)
+        d.geometry("620x560")
+        body=ttk.Frame(d,padding=14)
+        body.pack(fill="both",expand=True)
+        ttk.Label(body,text="Copies each file into the folder of the platform it fits.\n"
+                  "Your originals are never moved or changed.",justify="left").pack(anchor="w")
+        ticks={}
+        for key,(_,shapes) in PLATFORMS.items():
+            ticks[key]=tk.BooleanVar(value=key in existing or (not existing and key in ("instagram","facebook","youtube")))
+            ttk.Checkbutton(body,text=f"{key.title()}   ({', '.join(shapes)})",variable=ticks[key]).pack(anchor="w",pady=1)
+        ttk.Label(body,text="Another platform (optional), one per line, e.g.  Snapchat = 9:16",padding=(0,10,0,2)).pack(anchor="w")
+        extra=tk.Text(body,height=3,width=60,font=("Segoe UI",10))
+        extra.pack(anchor="w")
+        kind=ttk.Combobox(body,values=["Videos","Photos","Videos and photos"],state="readonly",width=18)
+        kind.current(0)
+        row=ttk.Frame(body,padding=(0,10,0,6))
+        row.pack(fill="x")
+        ttk.Label(row,text="Sort: ").pack(side="left")
+        kind.pack(in_=row,side="left")
+        skip_dups=tk.BooleanVar(value=True)
+        skip_bad=tk.BooleanVar(value=True)
+        watch=tk.BooleanVar(value=False)
+        ttk.Checkbutton(body,text="Skip identical duplicates (keeps one copy)",variable=skip_dups).pack(anchor="w")
+        ttk.Checkbutton(body,text="Skip black or out-of-focus videos",variable=skip_bad).pack(anchor="w")
+        ttk.Checkbutton(body,text="Keep watching: every minute, sort anything new in this folder",variable=watch).pack(anchor="w")
+        result=tk.Text(body,height=10,width=70,font=("Consolas",9),state="disabled")
+        result.pack(fill="both",expand=True,pady=6)
+        def show(text):
+            result.configure(state="normal")
+            result.delete("1.0","end")
+            result.insert("1.0",text)
+            result.configure(state="disabled")
+        def args(dry):
+            a=["sort",self.folder,"--type",("video","photo","all")[kind.current()]]
+            if not skip_dups.get(): a.append("--keep-duplicates")
+            if not skip_bad.get(): a.append("--keep-low-quality")
+            for key,on in ticks.items():
+                if on.get(): a+=["--rule",f"{key}={','.join(PLATFORMS[key][1])}"]
+            for line in extra.get("1.0","end").splitlines():
+                if line.strip(): a+=["--rule",line.replace(" ","")]
+            # only the ticked platforms: without this, existing unticked platform folders also receive files
+            want=[k for k,on in ticks.items() if on.get()]+[l.split("=")[0].replace(" ","") for l in extra.get("1.0","end").splitlines() if l.strip()]
+            a+=["--platforms",",".join(want)]
+            return a+(["--dry-run"] if dry else [])
+        def go(dry):
+            if not any(on.get() for on in ticks.values()) and not extra.get("1.0","end").strip():
+                show("Tick at least one platform."); return
+            if self.busy: return
+            for b in (preview,sortnow): b.state(["disabled"])
+            show("Working…")
+            command=args(dry)  # read the widgets here: Tk must not be touched from the worker thread
+            if watch.get() and not dry:
+                self.watching=command
+                self.root.after(60000,self.watch_tick)
+                self.buttons()
+            def run():
+                answer=run_cli(command,lambda m:self.events.put(("progress",m)))
+                self.events.put(("sorted",(d,show,answer,dry,(preview,sortnow))))
+                return ("Sort finished" if "error" not in answer else "Sort failed",[])
+            self.background("sort",run)
+        buttons=ttk.Frame(body)
+        buttons.pack(fill="x")
+        preview=ttk.Button(buttons,text="Preview (copies nothing)",command=lambda:go(True))
+        sortnow=ttk.Button(buttons,text="Scan and sort now",command=lambda:go(False))
+        preview.pack(side="left"); sortnow.pack(side="left",padx=6)
+        ttk.Button(buttons,text="Close",command=d.destroy).pack(side="right")
+
+    def watch_tick(self):
+        """While watching, sort whatever is new once a minute (never while another job runs)."""
+        if not self.watching: return
+        if not self.busy:
+            command=self.watching[:]
+            def run():
+                answer=run_cli(command,lambda m:self.events.put(("progress",m)))
+                if "error" in answer: return ("Watching: sort failed — "+answer["error"],[])
+                copied=sum(f.get("copied",0) for f in answer["folders"])
+                return (f"Watching: {copied} new files sorted" if copied else "Watching: nothing new",[])
+            self.background("sort",run)
+        self.root.after(60000,self.watch_tick)
+
+    def stop_watching(self):
+        self.watching=None
+        self.status.set("Stopped watching.")
+        self.buttons()
+
+    @staticmethod
+    def describe_sort(answer,dry):
+        if "error" in answer: return "Could not sort:\n"+answer["error"]
+        lines=[("Preview: nothing copied yet." if dry else "Done.")+f"  ({'videos and photos' if answer['type']=='all' else answer['type']+'s'})"]
+        for f in answer["folders"]:
+            lines.append(f"  {f['folder']:<28} {f['matched']:>5} files   "+(f"{f['would_copy']} to copy" if dry else f"{f['copied']} copied")+
+                         (f", {f['already_there']} already there" if f["already_there"] else ""))
+        if not answer["folders"]: lines.append("  No file fits these platforms.")
+        if answer.get("duplicates"): lines.append(f"{len(answer['duplicates'])} identical duplicates skipped.")
+        if answer.get("low_quality"): lines.append(f"{len(answer['low_quality'])} black or out-of-focus videos skipped.")
+        if answer["needs_crop"]: lines.append(f"\n{len(answer['needs_crop'])} files fit no platform as they are (they need a crop) and were not copied.")
+        if answer["issues"]: lines.append(f"{len(answer['issues'])} files had problems.")
+        lines.append(f"\nFolders are inside: {answer['source']}")
+        return "\n".join(lines)
+
+    def poll(self):
+        try:
+            while True:
+                kind,value=self.events.get_nowait()
+                if kind=="progress": self.status.set(value)
+                elif kind=="sorted":
+                    window,show,answer,dry,widgets=value
+                    if window.winfo_exists():
+                        show(self.describe_sort(answer,dry))
+                        for b in widgets: b.state(["!disabled"])
+                else:
+                    self.busy=False
+                    summary,self.issues=value
+                    if self.closing:
+                        self.close()
+                        return
+                    self.reload()
+                    found=getattr(self,"found",None)
+                    if found and self.people.exists(str(found)):
+                        self.people.selection_set(str(found)); self.people.see(str(found))
+                    self.found=None
+                    self.status.set(summary+(f" · {len(self.issues)} issues" if self.issues else ""))
+                    self.buttons()
+        except Empty: pass
+        self.root.after(100,self.poll)
+
+    def show_issues(self):
+        messagebox.showwarning("Files needing attention","\n".join(self.issues[:30])+(f"\n…and {len(self.issues)-30} more" if len(self.issues)>30 else ""))
+
+    def close(self):
+        if self.busy:
+            self.closing=True
+            if self.job=="scan": self.stop.set()
+            self.status.set("Finishing the current operation before closing…")
+        else:
+            if self.db: self.db.close()
+            self.root.destroy()
+
+if __name__=="__main__":
+    if len(sys.argv)>2 and sys.argv[1]=="--selftest":  # packaged-app check: load both face models, report to a file
+        from library import Matcher
+        Matcher()
+        Path(sys.argv[2]).write_text("models ok")
+        sys.exit()
+    root=tk.Tk()
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        messagebox.showwarning("FFmpeg is missing","Videos need FFmpeg (free). Photos work without it.\n\n"
+                               "Open PowerShell and run:\n    winget install Gyan.FFmpeg\n\nthen start this app again.")
+    LibraryWindow(root)
+    root.mainloop()

@@ -1,0 +1,205 @@
+# Progress: what is built
+
+Read this file first to see what exists, where it lives and what is left, without reading the code. Add a dated entry to the **Log** at the bottom every time something is built or changed.
+
+## The goal
+
+1. Connect a folder of raw videos.
+2. Filter them automatically by person and by shape for Instagram, YouTube, Facebook and other platforms.
+3. Add music, a script and captions.
+4. Claude edits the video.
+5. The client approves it.
+
+Steps 1 and 2 are built. Step 3 and the editing part of step 4 are built, but not tested on real client footage. Step 5 is not started.
+
+## Status
+
+| Part | Status | Where |
+|---|---|---|
+| Research: tools and repos | Done | `RESEARCH.md` |
+| Phase 0: video skills installed and tested on Windows | Done; the skills were removed on 2026-12-08 (unused by the shipped skill) | `PHASE0.md` (notes kept) |
+| Auto-filter by person and shape | Built, tested on sample clips and a phone camera folder | `sorter/`, skill `media-autofilter` |
+| Sort into platform folders | Built and tested on 9 sample clips. **Not yet tested on a real 200+ video folder.** | `sorter/cli.py sort` |
+| Desktop app (Tk) | Working; shares the same library as the skill | `Video AutoFilter.cmd`, `sorter/app.py` |
+| Live sorting web page | Dropped (2026-12-07): it didn't make sorting any better | Mockups only, in `.superpowers/brainstorm/` |
+| Edit for posting: captions, hook text, music, platform shape, post caption | Built and tested on 3 sample clips. **Not yet tested on real client footage.** | `sorter/edit.py`, skill `media-autofilter` |
+| Client package: install the skill on a client's computer, with setup and self-repair | Built for Windows and tested with a clean install from the zip. Mac steps are written but untested. | `build_skill.py`, `dist/` |
+| Client approval of finished videos | Not planned: clients run the skill themselves | |
+
+## Project layout
+
+```
+video automation/
+  RESEARCH.md        research on existing tools and repos, plus the overall architecture
+  PHASE0.md          how the 35 video skills were installed and fixed for Windows (the skills are removed; notes kept)
+  PROGRESS.md        this file
+  build_skill.py     packs sorter/ into dist/media-autofilter/ and dist/media-autofilter-<version>.zip
+  .claude/skills/media-autofilter/SKILL.md   the skill Claude uses for filtering and sorting
+  sorter/            the filter engine (Python)
+    library.py       scanning, face grouping, shape rules, filters, copying, platform sort
+    cli.py           command line Claude runs; every command prints JSON
+    edit.py          transcribe + render one post (captions, text, music, shape); prints JSON
+    app.py           desktop app
+    doctor.py        setup check: a real scan + sort + render of a generated clip; JSON "ready"
+    test_library.py  self-checks: .venv/Scripts/python sorter/test_library.py
+    SKILL.md         the skill as shipped to clients (commands via uv, setup, "When something fails")
+    pyproject.toml, uv.lock, .python-version   the client's Python and package versions, pinned
+    models/          face models: YuNet detector (MIT) and SFace matcher (Apache-2.0)
+    README.md        user documentation for the sorter
+  .venv/             Python 3.12 for this project: the dev skill and the desktop app
+  dist/              the package to share: media-autofilter/ and media-autofilter-<version>.zip
+  raw/               test footage (Pexels clips)
+```
+
+## Auto-filter: how it works
+
+- **Scan.** Indexes every video and photo in the folder and its subfolders, including iPhone HEIC. A re-scan only analyzes new or changed files. Speed: about 6 s per minute of video on the CPU.
+- **Library.** One SQLite file per source folder, in `%LOCALAPPDATA%\Video AutoFilter\`. The skill and the desktop app share it.
+- **Shape.** Uses the display ratio, after phone rotation and non-square pixels are applied. A file within 3% of a standard shape snaps to it. Other files keep their exact ratio and are listed as "needs a crop".
+- **People.** YuNet finds faces (MIT license) and SFace matches them (Apache-2.0), so both are fine for commercial use. Every clear face is stored once (fingerprint, size, small picture) in the `face` table. At the end of a scan all faces are grouped together (`library.cluster`): a face joins the group whose average face is closest (0.50), then groups closer than 0.62 are folded. Side views only join existing groups. Groups start as `Person 01` ... Groups that are named, merged or matched are "pinned": a re-scan keeps them and adds new matching files. `people` hides one-file groups unless `--min-files 1`.
+- **Find by photo (`match`).** `match <folder> <photo> <name> [--also photo ...] [--threshold 0.5]` compares the reference face(s) with every stored face and files every matching file under that name. Runs locally, so it costs no tokens, and a search takes under a second after the scan. Photos are searched at up to 2400 px, decoded at reduced size, 8 at a time.
+- **Filters.** Person (several people means all of them in the shot), preset or ratio, orientation, photo or video, resolution, length, audio, number of people, date range, and file name.
+- **Commands.** `scan`, `people`, `name`, `match`, `merge`, `find`, `export`, `sort`. The full list of options is in `.claude/skills/media-autofilter/SKILL.md`.
+
+## Platform sort (`sort`)
+
+- The user makes folders such as `instagram`, `facebook` and `youtube` inside the raw folder. Names match in any case, and `insta`, `ig`, `fb`, `yt` and `tt` also count.
+- Each video is **copied** once, never moved, into exactly one folder:
+  - the platform's own folder, when it fits only that platform;
+  - a combined folder such as `instagram + facebook`, when it fits several;
+  - `all platforms`, when it fits every one of 3 or more.
+- Videos that fit no platform are not copied. They are listed as "needs a crop".
+- Default shapes:
+
+  | Platform | Shapes |
+  |---|---|
+  | instagram | 9:16, 4:5, 1:1 |
+  | facebook | 9:16, 4:5, 1:1, 16:9 |
+  | youtube | 16:9, 9:16 (Shorts) |
+  | tiktok | 9:16 |
+  | linkedin | 1:1, 4:5, 16:9 |
+
+- Rules from chat:
+  - `--rule facebook=16:9` replaces Facebook's shapes.
+  - `--also instagram=3:4` adds a shape.
+  - `--rule snapchat=9:16` adds a new platform.
+  - `--platforms a,b` sorts for only those platforms.
+  - Any filter, such as `--person Priya`, also works.
+- Safety:
+  - `--dry-run` shows the plan without copying anything.
+  - A re-run skips files already copied (same name and size).
+  - Platform and combined folders are never scanned as originals.
+  - Nothing is copied if the drive lacks space.
+
+## Edit for posting (`edit.py`)
+
+- **`transcribe`** uses faster-whisper (GPU, CPU fallback) and writes `words.json` with a time for every word. The default model is `base`; `small` or `medium` are better for Hindi.
+- **Claude writes the script:** the hook text, on-screen points for silent clips, and the post caption with hashtags (`post.txt`). It works from the transcript and does not invent claims.
+- **`render`** follows `plan.json`:
+  - output shape, filled by a crop aimed at the main face (YuNet) or by a blurred background;
+  - trim;
+  - captions: `bold` (word-by-word yellow highlight) or `clean` (white on a dark box);
+  - hook or title text at the top, center or bottom;
+  - music the user supplies: ducked under speech, faded, looped;
+  - loudness normalized to about -14 LUFS.
+- After rendering it checks the output's size and length, and writes a 4-frame preview image for Claude to look at.
+- Outputs go to `<raw>/edited/<platform>/`. Scans and sorts skip `edited`.
+- Tested on 3 clips:
+  - vertical talk clip to 4:5 with bold captions, hook and music;
+  - landscape to 9:16 with blur fill and clean captions;
+  - silent clip to 9:16 with face crop, center text and music.
+- Speed: transcription takes about 7 s for 15 s of speech; a render takes 6-9 s for 10-15 s clips.
+
+## Client package (`build_skill.py`)
+
+- Run `.venv/Scripts/python build_skill.py`. It writes `dist/media-autofilter/` and `dist/media-autofilter-1.1.0.zip` (39 MB, mostly the face model).
+- Contents:
+  - `SKILL.md` and `INSTALL.md` (install steps for you);
+  - the code: library, cli, edit, doctor, test_library;
+  - both face models with their licenses;
+  - `pyproject.toml`, `uv.lock` and `.python-version`.
+- Not included: test footage, notes, the desktop app, the other 35 skills.
+- Install: copy the folder to `C:/Users/<name>/.claude/skills/`, open Claude Code and say "set up media-autofilter". Claude then:
+  1. checks for uv and FFmpeg, asks once, and installs any that are missing with winget;
+  2. runs `uv sync` to install Python 3.12 and the pinned packages inside the skill folder;
+  3. runs `doctor.py`, which does a real audio decode, scan, sort and render, and reports `"ready": true`.
+- Self-repair: the "When something fails" section of SKILL.md covers normal fallbacks, known errors with fixes, and rules (never touch the client's videos; fix inside the skill folder only; no package upgrades; run the self-checks after any fix). Each fix is logged in `CHANGES.md` inside the skill folder, so you can merge it back.
+- `sorter/SKILL.md` is the shipped copy; `.claude/skills/media-autofilter/SKILL.md` is this project's dev copy, which runs on `.venv`. **Edit both** when commands change.
+- Windows portability fixes:
+  - the YuNet model moved into `sorter/models`;
+  - the library folder is chosen per OS;
+  - output is UTF-8, so Hindi names don't crash the Windows console;
+  - FFmpeg is found after a fresh winget install even when it is not yet on PATH;
+  - `av` is pinned below 16 (faster-whisper breaks with 16+);
+  - an unexpected error prints JSON, not a traceback.
+- Tested with a clean install from the zip, using its own `.venv`, without `env.sh` and with FFmpeg removed from PATH:
+  - doctor: ready;
+  - self-checks: pass;
+  - sort: dry run and real run;
+  - people and find, including a Hindi file name;
+  - transcribe and render to 4:5 with captions and music;
+  - a bad plan returns a clean JSON error.
+
+## Known limits
+
+- Rules from chat are not saved; they must be given again on every run.
+- Client package: Mac is untested. The `winget install` of uv was not tried here (this PC's uv came from its own installer), so SKILL.md also covers finding uv by hand or restarting Claude Code. Speech runs on the CPU on clients: GPU libraries are not packaged.
+- If the rules change, copies made by earlier runs are not moved to the new folders.
+- Shape is the only check: platform limits on length, file size and codec are not checked.
+- There is no command to split a face group that mixes two people.
+- Group numbers change when a re-scan finds new files, unless the group was named, merged or matched.
+- `match` quality depends on the reference photo: a stylised or AI-made picture matches real photos badly. Faces under 24 px and backs of heads are not stored.
+- Google Drive: only through Drive for Desktop (stream mode); first scan of ~1750 x 19 MB photos took ~25 min.
+- Other agent tools (Codex, Cursor, Antigravity) get `AGENTS.md` in the package: same text, not tested on those tools.
+- Typical phone photo shapes (20:9, 9:20) are not in any default platform list.
+- Editing:
+  - one fixed crop per clip; it does not follow a moving person;
+  - no jump cuts or filler removal;
+  - no voiceover;
+  - no music library: the user must supply licensed tracks;
+  - single-pass loudness lands at -14 to -16 LUFS on short clips.
+
+## Next
+
+1. Test `sort` and `edit.py` on the user's real videos.
+2. Install the package on a real client PC and run "set up media-autofilter" end to end, including the winget installs.
+3. Test the Mac setup on a Mac.
+4. Possible upgrades: jump cuts and filler removal, a crop that follows a moving person, voiceover, brand presets per client (fonts and colours).
+
+## Log
+
+- **2026-12-04** Research written (`RESEARCH.md`). Phase 0: 35 video skills copied into `skills/`, 12 Windows fixes, 3 main skills tested (`PHASE0.md`).
+- **2026-12-05** Auto-filter rebuilt on the user's `sorter/`:
+  - photos and HEIC support, shape snapping, capture dates, a stricter face-quality gate with example faces;
+  - `cli.py` with JSON output, and the `media-autofilter` skill;
+  - self-checks added.
+- **2026-12-06** Tested on the user's phone camera folder (43 files, 8 people). Fixes: video times converted from UTC to local time, a longer ffprobe timeout for network files, and no more black thumbnails.
+- **2026-12-07** Live web page mocked up, then dropped. Added the `sort` command: platform folders, combined folders, rules from chat, dry run, skip on re-run, and a disk-space check. Tested on 9 clips.
+- **2026-12-07** Added `sorter/edit.py`: transcribe, then render with face-aimed crop or blur fill, bold or clean captions, hook text, ducked music and loudness normalization; output check and preview image. Added to the `media-autofilter` skill. Tested on 3 sample clips.
+- **2026-12-07** Client package: `build_skill.py` creates `dist/media-autofilter` and a zip, with a uv-based setup, a `doctor.py` self-test, and a "When something fails" self-repair section in SKILL.md. Portability fixes listed under Client package. A clean install test passed. Client approval of finished videos was dropped (clients use the skill themselves).
+- **2026-12-07** Cleanup: work/ (test outputs, phone portraits), sorter/__pycache__ and the client_test library moved to the Recycle Bin.
+- **2026-12-08** Removed the Phase 0 skills (`skills/`, `tools/`, `bin/`, `env.sh`; moved to the Recycle Bin), the old mockups (`.superpowers/`) and the empty `work/`. The shipped skill and sorter never used them. To get a Phase 0 skill back for future upgrades (jump cuts, Remotion titles), restore it from the Recycle Bin or re-copy it from `~/.claude/skills/`; `PHASE0.md` lists the Windows fixes each one needs.
+- **2026-12-14** Added `cli.py match <folder> <photo> <name>` (`library.match_reference`): finds every face group matching the face in a reference photo, merges them, names the result; then `export --person <name>`. Local, no tokens. Photos work like videos (`sort` needs `--type photo`). Google Drive: use Drive for Desktop (stream mode); shortcut folders live under `G:\.shortcut-targets-by-id\<id>\<name>`. First scan of ~1750 x 19 MB Drive photos runs ~16 files/min.
+- **2026-12-15** Face search rebuilt after the 214-photo false result (incremental grouping drifted). Faces are stored per file, grouped at scan end by average-face clustering (`cluster`), pinned groups survive re-scans; `match` takes several reference photos and a threshold; photo scan runs 8 files in parallel with reduced-size JPEG decode (about 4x faster); `people --min-files`; `AGENTS.md` generated in the package for other coding agents; SKILL.md got the long-scan, Drive and `match` instructions; version 1.1.0. Old libraries migrate on first open (faces re-analysed once). `test_library.py` has `check_cluster`.
+- **2026-12-15 (later)** Verified on the 1751-photo Drive folder: scan 1751 photos in ~25 min, 6018 faces, 260 groups; biggest group (470 files) checked on a contact sheet: one man. `match` for two reference photos: 55 files and 13 files, best-face contact sheets show one consistent person each (weakest 0.46 to 0.52). Added `CENTROID_FACES` (a group's average face comes from its first 8 faces only). doctor ready, tests pass, package rebuilt as 1.1.0.
+- **2026-12-15 (app)** Desktop window (`sorter/app.py`, launcher `Video AutoFilter.cmd`; in the package as `Video AutoFilter.cmd` using uv): People list (one-off faces hidden), **Find by photo…** (runs `match`, selects the person), **Sort into platforms…** (tick platforms, extra `Name = 9:16` rules, Videos/Photos, Preview then Sort now), browse/filter/copy as before. The window calls `cli.main` in-process through `run_cli`, so it can never differ from the skill. Tested by driving the real window from a script on the sample clips (scan, match score 0.89, sort copied 2 files); the client package starts `app.py` under a clean uv install. Not done: installer `.exe`, screenshots of the window (not looked at by eye yet), Mac, editing tab. On this PC uv failed to copy its Python out of an encrypted folder until `UV_PYTHON_INSTALL_DIR` pointed at a plain folder.
+- **2026-12-15 (v1.2.0)** Added: (1) **duplicate skip**: each file gets a fingerprint (size + 3 x 64 KB), `sort` copies one of identical files (shortest name) and reports `duplicates`; `--keep-duplicates` turns it off. (2) **video quality**: per clip median sharpness (Laplacian variance on the picture area) and brightness stored at scan; `sort` skips `dark` (<25) / `blurry` (<40) clips and reports `low_quality`; `--keep-low-quality`; `find` shows `problem`, `find --best` = sharpest first; photos never flagged; thresholds checked only on 9 clips + synthetic blur/dark clips. (3) `sort --type all` (photos + videos), `sort --watch SECONDS` (loops, skips files younger than 10 s, prints one JSON per round, now flushed). (4) App: duplicate / low-quality / watch ticks in the Sort window, 'Scan and sort now', 'Stop watching' button, FFmpeg-missing message. (5) **Windows app build**: `build_app.py` (PyInstaller) -> `dist/Video-AutoFilter-windows.zip` (131 MB, unzip and run `Video AutoFilter.exe`; `--selftest FILE` proves both face models load in the packaged app, passed). Old libraries: videos re-read once, photos not.
+  Not done / not true: GPU (pip OpenCV has no CUDA; your RTX 2050 would need a different runtime, skipped), proper installer with Start-menu entry (no Inno Setup here; zip only), Mac build (cannot test on Windows), exe not signed (Windows SmartScreen will warn), FFmpeg not bundled (licence; app shows the winget command), packaged app not clicked through by hand, watch mode tested on the CLI and one dialog run only.
+- **2026-12-18 (Android v0.1)** New `android/` project (Kotlin, no Compose, one dependency: OpenCV 4.11 for the same YuNet+SFace models). Files: `Engine.kt` (faces, same rules as the PC app), `Drive.kt` (lists a link-shared folder with an API key, downloads Drive's 2400 px preview, falls back to the original), `Store.kt` (per-folder SQLite: thumbnail + face vectors, photos not kept), `MainActivity.kt` (link box, scan with 4 threads and resume, selfie / pick photos, match 0.50 or 0.42 'less certain', grid, tap opens Drive, save all to Pictures/Find My Photos). Output: `dist/FindMyPhotos-0.1.0-debug.apk` (123 MB). Steps for phone install and the Drive key: `android/README.md`; rebuild with `android/build.cmd`.
+  Checked: builds; screen renders in the emulator (status-bar overlap fixed in the rebuild, not re-viewed). NOT checked: face detection or matching on any device, any Drive call (no key yet), the 16 KB notice, speed. Emulator then failed (out of memory) because drive C is full (0.13 GB free): the Gradle cache on C could not download OpenCV 4.13 (would remove the 16 KB notice) and my relocated cache hit an SSL error, so the build stays on 4.11. Needs from user: free space on C, a Google Drive API key, a phone to test on.
+- **2026-12-19 (client documents)** Wrote the Installation Guide (21 pages) and User Manual (30 pages) for clients and seniors, as Word and PDF, in `docs/`: `Video-AutoFilter-Installation-Guide.docx/.pdf`, `Video-AutoFilter-User-Manual.docx/.pdf`. Text lives in `docs/content_install.py` and `docs/content_manual.py`; `python docs/build_docs.py` rebuilds all four files (PDF needs Edge or Chrome). Covers: 4 install routes (Windows app, Claude skill, other agents, Android preview), requirements, FFmpeg, SmartScreen, checks, update/uninstall, troubleshooting, security and licences, handover checklist; and the whole app, sort rules, finding people, filters, export, Claude use, editing, command line, Drive, Android, privacy, limits, FAQ, glossary. Facts come from SKILL.md, cli.py, app.py, library.py, doctor.py and this file. NOT in them: screenshots (none taken), page numbers in the Word contents list, any test on a second PC. Found while writing: in the Sort window an existing platform folder is included even if unticked (cli `platforms()` scans folders; the app never passes `--platforms`). Documented as a limit, not fixed.
+- **2026-12-19 (Android v0.2, redesign)** Rebuilt the phone app UI, still plain Android views with no extra libraries. Dark graphite theme with an amber accent. Four tabs: Library (photo grid, scan card with a progress ring and thumbnails flying in), People (round face avatars, tap a person to see their photos and press "This is me"), Find me (selfie or chosen photos, Strict / Balanced / Loose, save matches), Sources (This phone, Drive links, add and remove). New: scan this phone through MediaStore (needs the photo permission), several Drive links, full-screen viewer, face-crop avatars (database version 2), line icons and an app icon. Files: `Ui.kt`, `Sources.kt`, rewritten `MainActivity.kt` and `Store.kt`.
+  Checked on the V2142 phone: builds, installs, all four tabs render, the old Drive scan (178 photos) shows in Library and People, and a local scan started with the permission granted and reached 81 of 809 photos in 25 s. NOT checked: selfie match, Save all, the add-link dialog, remove source, the viewer, person detail, a Drive scan with the new code, a light screen. Known gaps: no background scan (the screen is kept on while scanning), People avatars of the old 178-photo scan show whole photos until that folder is rescanned (face crops were not stored then).
+
+## Android v0.3.0 (Find My Photos): small, accurate, background scanning
+
+- Size: release APK 20.2 MB (was 123 MB debug). Done by arm64-only, INT8 SFace model (9.9 MB, was 38.7 MB), compressed native library, R8 shrinking. File: android/dist/FindMyPhotos-0.3.0.apk. Still fully offline.
+- Accuracy check (PC, 373 faces from the raw clips): FP32 and INT8 embeddings correlate 0.995; AUC 0.938 vs 0.942; same hit and false-hit rates at threshold 0.5. INT8 loses nothing measurable on this set. Labels were by video, so some noise remains in both.
+- Face matching: strong matches (0.55 and up) are shown first, weaker ones in a "Maybe you" section; strictness sets the floor. Pick-your-face sheet for group photos. "This is me" and "Not me" in the viewer; rejections are remembered per source. Two faces in one photo are never grouped as one person.
+- Scanning: foreground service with notification, wake lock, pause and resume, progress ETA. Deleted photos are pruned from results. Shared engine, model copy removed after load.
+- Saving: skips names already in Pictures/Find My Photos, correct file type per photo.
+- UX: three-page onboarding, empty states with illustration plus one button, haptics on taps and key moments, warmer copy.
+- Tested on phone (V2142, Android 14): install, onboarding, local scan of 809 photos (1,163 faces), screen-off scan kept running, People grouping (42 people, checked by eye), This is me, strong/maybe results (68 strong), Save twice (second run: 0 saved, 68 already there), no crash in logcat.
+- Not tested: Not me button, multi-face picker sheet, Drive rescan with INT8, pause/resume mid-scan, notification look, low-RAM phones.
+- Skipped: video scanning on Android, private Drive sign-in, scan modes, rename/merge/split people, pinch zoom, light theme, Windows size work and the Windows sort-folder bug.
+- **2026-12-19 (Windows sort-folder bug fixed)** `sorter/app.py` Sort window now always passes `--platforms` with only the ticked platforms (plus names from the extra rules box), so an existing unticked platform folder no longer receives files. Also applies to "Keep watching". Checked: CLI dry-run on a temp folder with `instagram` and `youtube` folders gave `instagram + youtube` without the flag and `instagram` with it; app.py parses. NOT checked: clicking through the real Sort window. Client docs still list this as a limit: remove that line in `docs/content_manual.py` and rebuild.
