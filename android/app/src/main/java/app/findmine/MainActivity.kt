@@ -54,6 +54,9 @@ class MainActivity : Activity() {
     private var results: List<Hit> = emptyList()
     private var searched = false
     private var strict = 1
+    private var filter: Shape? = null   // the shape chosen in the filter bar; one choice for Library, People and Find me
+    private var custom: Shape? = null
+    @Volatile private var names: List<Pair<String, FloatArray>> = emptyList()   // names given to people, see Store.names
     private val STRONG = 0.55f
     private var tab = 0
     private var detail: Dialog? = null
@@ -182,6 +185,68 @@ class MainActivity : Activity() {
         s.alpha = 0f; s.animate().alpha(1f).setStartDelay(minOf(index % 12, 8) * 12L).setDuration(220).start()
     }
 
+    // ---- shape filter --------------------------------------------------------------------------------------
+
+    /** The photos that fit the chosen shape, or all of them when none is chosen. Photos with no stored shape are left out. */
+    private fun shown(list: List<Hit>): List<Hit> {
+        val f = filter ?: return list
+        val r = store?.ratios() ?: return list
+        return list.filter { r[it.id]?.let(f::fits) == true }
+    }
+
+    private fun chip(text: String, on: Boolean, tap: () -> Unit) = label(text, 14f, if (on) C.onAccent else C.text2, true).apply {
+        gravity = Gravity.CENTER; minHeight = dp(40); setPadding(dp(14), 0, dp(14), 0)
+        background = shape(if (on) C.accent else C.raised, 20)
+        isClickable = true; isSelected = on; contentDescription = text; setOnClickListener { tap() }; pressable()
+    }
+
+    /** Two rows of chips: where the photos are going (Instagram, ...) and plain shapes (9:16, ... or your own). */
+    private fun filterBar(onChange: () -> Unit): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun paint() {
+            box.removeAllViews()
+            fun pick(s: Shape?) { filter = s; paint(); onChange() }
+            fun row(chips: List<View>) = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
+                addView(LinearLayout(context).apply {
+                    setPadding(dp(20), 0, dp(12), 0)
+                    chips.forEach { addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(8) }) }
+                })
+            }
+            box.addView(row(listOf(chip("All shapes", filter == null) { pick(null) }) + Shapes.platforms.map { s -> chip(s.name, filter === s) { pick(s) } }))
+            val c = custom
+            box.addView(row(Shapes.sizes.map { s -> chip(s.name, filter === s) { pick(s) } } +
+                chip(if (c == null) "Custom…" else "Custom ${c.name}", c != null && filter === c) { customDialog { paint(); onChange() } }),
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        paint()
+        return box
+    }
+
+    private fun customDialog(done: () -> Unit) {
+        val (d, box) = sheet()
+        box.addView(label("Custom shape", 20f, C.text, true))
+        box.addView(label("The width and height of the picture, like 4 and 5, or 1080 and 1920.", 14f, C.text2), lp(6, 0))
+        fun field(hint: String) = EditText(this).apply {
+            this.hint = hint; setHintTextColor(C.muted); setTextColor(C.text); textSize = 18f; setSingleLine(); gravity = Gravity.CENTER
+            background = shape(C.bg, 12, C.line); inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val w = field("Width"); val h = field("Height")
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(w, LinearLayout.LayoutParams(0, dp(52), 1f))
+        row.addView(label(":", 20f, C.text2, true).apply { setPadding(dp(12), 0, dp(12), 0) })
+        row.addView(h, LinearLayout.LayoutParams(0, dp(52), 1f))
+        box.addView(row, lp(16, 0))
+        val bad = label("Enter two numbers above zero", 13f, C.bad).apply { visibility = View.GONE }
+        box.addView(bad, lp(8, 0))
+        box.addView(button("Apply", null, Look.PRIMARY) {
+            val s = Shapes.custom(w.text.toString(), h.text.toString())
+            if (s == null) { bad.visibility = View.VISIBLE; return@button }
+            custom = s; filter = s; d.dismiss(); done()
+        }, lp(16, 0))
+        showSheet(d, box)
+    }
+
     // ---- library -------------------------------------------------------------------------------------------
 
     private fun libraryScreen(): View {
@@ -193,8 +258,12 @@ class MainActivity : Activity() {
             head.addView(emptyState()); list.addHeaderView(head, null, false); list.adapter = noRows<Hit>(); return list
         }
         head.addView(scanCard(src), lp())
-        if (photos.isNotEmpty()) head.addView(label("${n(photos.size)} photos", 13f, C.muted).apply { setPadding(dp(20), dp(16), 0, dp(8)) })
-        val a = GridRows(photos, 3, ::photoCell, ::bindPhoto)
+        val view = shown(photos)
+        if (photos.isNotEmpty()) {
+            head.addView(filterBar { showTab(0) }, lp(16, 0))
+            head.addView(label(if (filter == null) "${n(photos.size)} photos" else "${n(view.size)} of ${n(photos.size)} photos fit ${filter?.name}", 13f, C.muted).apply { setPadding(dp(20), dp(16), 0, dp(8)) })
+        }
+        val a = GridRows(view, 3, ::photoCell, ::bindPhoto)
         libAdapter = a
         list.addHeaderView(head, null, false); list.adapter = a
         return list
@@ -272,6 +341,7 @@ class MainActivity : Activity() {
         list.adapter = noRows<Person>()
         Thread {
             val found = if (people != null && peopleFaces == faces) people!! else st.people().also { people = it; peopleFaces = faces }
+            names = st.names()
             runOnUiThread {
                 if (tab != 1) return@runOnUiThread
                 loading.text = if (found.isEmpty()) "No one shows up in two or more photos yet" else "${found.size} faces I keep seeing"
@@ -292,10 +362,32 @@ class MainActivity : Activity() {
         val img = v.findViewById<Square>(1)
         val bytes = store?.crop(p.coverRow)
         if (bytes != null) img.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) else img.setImageBitmap(p.files.firstOrNull()?.let { thumbOf(it) })
-        v.findViewById<TextView>(2).text = "Person ${index + 1}"
+        val title = personTitle(p, index + 1)
+        v.findViewById<TextView>(2).text = title
         v.findViewById<TextView>(3).text = "${n(p.files.size)} photos"
-        v.setOnClickListener { openPerson(p, index + 1) }; v.pressable(); v.contentDescription = "Person ${index + 1}, ${p.files.size} photos"
+        v.setOnClickListener { openPerson(p, index + 1) }; v.pressable(); v.contentDescription = "$title, ${p.files.size} photos"
         v.alpha = 0f; v.animate().alpha(1f).setStartDelay(minOf(index, 9) * 20L).setDuration(260).start()
+    }
+
+    /** The name the user gave this person, else "Person 3". */
+    private fun personTitle(p: Person, number: Int): String =
+        names.filter { dot(it.second, p.centroid) >= 0.6f }.maxByOrNull { dot(it.second, p.centroid) }?.first ?: "Person $number"
+
+    private fun renameDialog(p: Person, current: String, done: (String) -> Unit) {
+        val (d, box) = sheet()
+        box.addView(label("Name this person", 20f, C.text, true))
+        val field = EditText(this).apply {
+            setText(current); hint = "A name"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 16f; setSingleLine()
+            setPadding(dp(14), 0, dp(14), 0); background = shape(C.bg, 12, C.line); inputType = InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSelection(text.length)
+        }
+        box.addView(field, lp(16, 0).apply { height = dp(52) })
+        box.addView(label("Leave it empty to go back to the number.", 13f, C.muted), lp(8, 0))
+        box.addView(button("Save", null, Look.PRIMARY) {
+            val name = field.text.toString().trim()
+            Thread { store?.rename(p.centroid, name); names = store?.names() ?: emptyList(); runOnUiThread { d.dismiss(); done(name) } }.start()
+        }, lp(16, 0))
+        showSheet(d, box)
     }
 
     private fun openPerson(p: Person, number: Int) {
@@ -304,14 +396,40 @@ class MainActivity : Activity() {
         val d = fullDialog()
         val list = listScreen()
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(8)) }
-        top.addView(backRow("Person $number", d))
-        top.addView(label("${n(hits.size)} photos", 14f, C.text2).apply { setPadding(dp(20), 0, 0, dp(12)) })
+        val grid = GridRows(hits, 3, ::photoCell, ::bindPhoto)
+        val count = label("", 14f, C.text2).apply { setPadding(dp(20), dp(16), 0, dp(8)) }
+        val say = label("", 13f, C.text2).apply { setPadding(dp(20), dp(8), dp(20), 0); visibility = View.GONE }
+        val save = button("", "download", Look.QUIET) { saveAll(shown(hits)) { t -> runOnUiThread { say.text = t; say.visibility = View.VISIBLE } } }
+        val saveText = save.getChildAt(save.childCount - 1) as TextView
+        fun refresh() {   // person and shape together: the grid, the count and the Save button all follow the filter
+            val v = shown(hits)
+            grid.items = v; grid.notifyDataSetChanged()
+            count.text = if (filter == null) "${n(hits.size)} photos" else "${n(v.size)} of ${n(hits.size)} photos fit ${filter?.name}"
+            saveText.text = "Save ${n(v.size)} to my phone"; save.contentDescription = saveText.text; save.visibility = if (v.isEmpty()) View.GONE else View.VISIBLE
+            say.visibility = View.GONE
+        }
+        val back = backRow(personTitle(p, number), d)
+        val titleView = back.getChildAt(back.childCount - 1) as TextView
+        top.addView(back)
+        top.addView(label(if (titleView.text.startsWith("Person ")) "Add a name" else "Rename", 14f, C.accent, true).apply {
+            setPadding(dp(20), 0, dp(20), dp(12)); minHeight = dp(44); gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            setOnClickListener {
+                val current = if (titleView.text.startsWith("Person ")) "" else titleView.text.toString()
+                renameDialog(p, current) { name -> titleView.text = name.ifBlank { "Person $number" }; text = if (name.isBlank()) "Add a name" else "Rename" }
+            }
+        })
+        d.setOnDismissListener { if (tab == 1) showTab(1) }   // the People grid shows the new name
         top.addView(button("This is me", "check") {
             refs.clear(); refCrops.clear(); refs.add(p.centroid); store?.crop(p.coverRow)?.let { refCrops.add(it) }
             d.dismiss(); showTab(2); runMatch()
         }, lp(0))
+        top.addView(label("Only photos shaped like", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
+        top.addView(filterBar { refresh() })
+        top.addView(count)
+        top.addView(save, lp(0)); top.addView(say)
+        refresh()
         list.addHeaderView(top, null, false)
-        list.adapter = GridRows(hits, 3, ::photoCell, ::bindPhoto)
+        list.adapter = grid
         d.setContentView(list); d.show()
     }
 
@@ -348,8 +466,11 @@ class MainActivity : Activity() {
         head.addView(acts, lp(12))
         head.addView(label("How picky should I be?", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
         head.addView(Segmented(this, listOf("Strict", "Balanced", "Loose"), strict) { strict = it; if (refs.isNotEmpty()) runMatch() }, lp())
+        head.addView(label("Only photos shaped like", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
+        head.addView(filterBar { showTab(2) })
         head.addView(label(statusLine(), 14f, C.text2).apply { setPadding(dp(20), dp(20), dp(20), dp(8)); id = 77 })
-        val strong = results.filter { it.score >= STRONG }; val maybe = results.filter { it.score < STRONG }
+        val view = shown(results)
+        val strong = view.filter { it.score >= STRONG }; val maybe = view.filter { it.score < STRONG }
         if (strong.isNotEmpty()) head.addView(button("Save ${n(strong.size)} to my phone", "download", Look.QUIET) { saveAll(strong) }, lp(0).also { it.bottomMargin = dp(8) })
         if (refs.isEmpty()) head.addView(emptyBlock("Nobody here yet", "Take a quick selfie and I'll search ${active?.title ?: "your photos"} for you.", "Take a selfie", "camera") { takeSelfie() })
         else if (searched && results.isEmpty()) head.addView(emptyBlock("No luck this time", "Try Loose, or add another photo of you from a different angle.", "Choose photos", "photos") { pickPhotos() })
@@ -382,7 +503,10 @@ class MainActivity : Activity() {
         refs.isEmpty() -> ""
         results.isEmpty() && searched -> "Nothing in ${n(store?.counts()?.first ?: 0)} photos" + (if (scanning) ". The scan is still going" else "")
         results.isEmpty() -> "Looking"
-        else -> "Found you in ${n(results.count { it.score >= STRONG })} photos" + (if (results.any { it.score < STRONG }) ", plus some maybes" else "")
+        else -> shown(results).let { v ->
+            if (v.isEmpty()) "None of your ${n(results.size)} matches fit ${filter?.name}. Try another shape"
+            else "Found you in ${n(v.count { it.score >= STRONG })} photos" + (filter?.let { " that fit ${it.name}" } ?: "") + (if (v.any { it.score < STRONG }) ", plus some maybes" else "")
+        }
     }
 
     private fun takeSelfie() {
@@ -470,7 +594,7 @@ class MainActivity : Activity() {
     }
 
     /** Copies originals to Pictures/Find My Photos in their own format, skipping any already saved there. */
-    private fun saveAll(list: List<Hit>) {
+    private fun saveAll(list: List<Hit>, say: (String) -> Unit = { setStatus(it) }) {
         val key = key()
         Thread {
             var saved = 0; var skipped = 0; var failed = 0
@@ -491,9 +615,9 @@ class MainActivity : Activity() {
                     contentResolver.openOutputStream(uri)!!.use { it.write(data) }
                     saved++; have.add(h.name)
                 } catch (e: Exception) { failed++ }
-                setStatus("Saving ${n(saved + skipped + failed)} of ${n(list.size)}")
+                say("Saving ${n(saved + skipped + failed)} of ${n(list.size)}")
             }
-            setStatus("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
+            say("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
             runOnUiThread { body.buzz() }
         }.start()
     }
@@ -642,7 +766,7 @@ class MainActivity : Activity() {
                             val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
                                 catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
                             val thumb = smallJpeg(bmp)
-                            st.add(f.id, f.name, thumb, engine.faces(bmp))
+                            st.add(f.id, f.name, thumb, engine.faces(bmp), bmp.width.toFloat() / bmp.height)
                             bmp.recycle()
                             if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
                         } catch (e: Exception) { failed.incrementAndGet(); problem = e.message }
@@ -669,7 +793,7 @@ class MainActivity : Activity() {
 
     private fun refreshPhotos() {
         val all = store?.all() ?: return
-        runOnUiThread { photos = all; libAdapter?.let { it.items = all; it.notifyDataSetChanged() } }
+        runOnUiThread { photos = all; libAdapter?.let { it.items = shown(all); it.notifyDataSetChanged() } }
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {

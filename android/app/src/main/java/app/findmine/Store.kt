@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.BitmapFactory
 import java.nio.ByteBuffer
 
 class Hit(val id: String, val name: String, val score: Float)
@@ -12,25 +13,63 @@ class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Lo
 
 /** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
 class Store(ctx: Context, folderId: String) :
-    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 2) {
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB)")
+        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL)")
         db.execSQL("CREATE TABLE face(file TEXT, feature BLOB, size REAL, front INTEGER, crop BLOB)")
         db.execSQL("CREATE INDEX face_file ON face(file)")
+        db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
     }
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("ALTER TABLE face ADD COLUMN crop BLOB")
+        if (o < 3) {   // photos scanned before shapes were stored: the thumbnail has the same shape as the original
+            db.execSQL("ALTER TABLE file ADD COLUMN ratio REAL")
+            val box = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val ids = ArrayList<String>(); val ratios = ArrayList<Float>()
+            db.rawQuery("SELECT id,thumb FROM file", null).use { c ->
+                while (c.moveToNext()) {
+                    val b = c.getBlob(1) ?: continue
+                    BitmapFactory.decodeByteArray(b, 0, b.size, box)
+                    if (box.outHeight > 0) { ids.add(c.getString(0)); ratios.add(box.outWidth.toFloat() / box.outHeight) }
+                }
+            }
+            ids.forEachIndexed { i, id -> db.execSQL("UPDATE file SET ratio=? WHERE id=?", arrayOf<Any>(ratios[i], id)) }
+        }
+        if (o < 4) db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
+    }
+
+    /** Names the user gave people, each with the average face it was given for (people are regrouped on every scan, so a name follows the face, not a list position). */
+    @Synchronized fun names(): List<Pair<String, FloatArray>> =
+        readableDatabase.rawQuery("SELECT name,feature FROM person_name", null).use { c ->
+            val l = ArrayList<Pair<String, FloatArray>>(); while (c.moveToNext()) l.add(c.getString(0) to unpack(c.getBlob(1))); l }
+
+    /** Gives the person with this average face a name; a blank name takes the name away. */
+    @Synchronized fun rename(centroid: FloatArray, name: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val old = db.rawQuery("SELECT rowid,feature FROM person_name", null).use { c ->
+                val l = ArrayList<Long>(); while (c.moveToNext()) if (dot(centroid, unpack(c.getBlob(1))) >= 0.7f) l.add(c.getLong(0)); l }
+            for (r in old) db.delete("person_name", "rowid=?", arrayOf(r.toString()))
+            if (name.isNotBlank()) db.insert("person_name", null, ContentValues().apply { put("name", name.trim()); put("feature", pack(centroid)) })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     @Synchronized fun has(id: String): Boolean =
         readableDatabase.rawQuery("SELECT 1 FROM file WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
 
-    @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>) {
+    /** width / height of every scanned photo, for the shape filter. */
+    @Synchronized fun ratios(): Map<String, Float> =
+        readableDatabase.rawQuery("SELECT id,ratio FROM file WHERE ratio IS NOT NULL", null).use { c ->
+            val m = HashMap<String, Float>(c.count * 2); while (c.moveToNext()) m[c.getString(0)] = c.getFloat(1); m }
+
+    @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>, ratio: Float) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.insertWithOnConflict("file", null, ContentValues().apply {
-                put("id", id); put("name", name); put("thumb", thumb)
+                put("id", id); put("name", name); put("thumb", thumb); put("ratio", ratio)
             }, SQLiteDatabase.CONFLICT_REPLACE)
             db.delete("face", "file=?", arrayOf(id))
             for (f in faces) db.insert("face", null, ContentValues().apply {
