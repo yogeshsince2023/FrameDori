@@ -11,7 +11,7 @@ META = {
         ("Version", "1.2.0 (matches software version 1.2.0)"),
         ("Date", "19 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
-                       "and the Find My Photos Android preview 0.1.0"),
+                       "and the Find My Photos Android 0.3.0"),
         ("Who should read it", "Anyone who sorts or searches photos and videos with the software: editors, social-media teams, "
                                "event photographers, and their managers."),
         ("Companion document", "Video AutoFilter - Installation Guide (how to install, update and remove the software)"),
@@ -354,7 +354,7 @@ BLOCKS = [
     ("p", "The first scan downloads every photo, so it is slow (for example about 25 minutes for 1,751 photos of 19 MB each). After that, searching is instant. Scanning can continue slowly in the background; it is safe to stop and resume."),
 
     ("h1", "The Android app: Find My Photos (preview)"),
-    ("note", "Not tested", "This is version 0.1.0, a preview. It builds and opens, but face matching, the Google Drive connection, speed and saving have not been run on a real phone yet. Use it for a demonstration and report what you see."),
+    ("note", "Not tested", "This is version 0.3.0, a preview. It was tested on one phone (scanning, people, find me, saving). Other phone models and a full Google Drive rescan are not tested yet. Report what you see."),
     ("h2", "What it is for"),
     ("p", "An event team uploads photos to a Google Drive folder and shares the link. Guests then need to find their own photos among hundreds. In the app, a guest pastes the link, waits for the scan once, takes a selfie, and sees every photo they are in. The photos are not stored on the phone: only a small thumbnail and a face fingerprint per photo."),
     ("h2", "Using it"),
@@ -403,7 +403,6 @@ BLOCKS = [
         ["Testing", "The Windows app was driven from a script on sample clips and its packaged build passed a self-test, but it has not yet been used by a second person on a second computer or on a full 200-video job. Watch mode was tested on the command line and once in the dialog."],
         ["Platform rules", "Only shape is checked. Length, file size and codec limits of each platform are not."],
         ["Rules", "Rules and the Sort window choices are not saved between runs. A rule change does not move earlier copies."],
-        ["Sort window", "A platform with an existing folder is always included, even if unticked."],
         ["Faces", "Faces under about 24 pixels, backs of heads, and brief profile views may be missed. Stylised or AI-made reference photos match poorly. Group numbers can change after a later scan unless named, merged or matched."],
         ["Groups", "A group that mixes two people cannot be split yet."],
         ["Phone photo shapes", "20:9 and 9:20 are in no default platform list; they need an added rule or a crop."],
@@ -411,7 +410,7 @@ BLOCKS = [
         ["Windows build", "Not signed (SmartScreen warns). No installer with a Start-menu entry yet: unzip and run. FFmpeg is not bundled. The graphics card is not used; all work runs on the processor."],
         ["Mac", "Not built and not tested."],
         ["Editing", "One fixed crop per clip, no jump cuts, no voice-over, no built-in music library. Loudness lands between -14 and -16 LUFS on short clips."],
-        ["Android", "Preview only, as described above. 16 KB compatibility notice on newer phones. 123 MB test build."],
+        ["Android", "Preview only, as described above. Photos only (no video yet). Signed with a test key. 20 MB."],
         ["Other AI tools", "Codex, Cursor and Antigravity instructions exist but were not tested on those tools."],
     ], [2.7, 9.3]),
 
@@ -493,5 +492,6 @@ BLOCKS = [
         ["1.1.0", "15 December 2026", "Face search rebuilt (average-face grouping), find by reference photo, several reference photos, photo scanning about four times faster, Windows window with Find by photo and Sort."],
         ["1.2.0", "15 December 2026", "Skips identical duplicates and black or blurry videos, sorting photos too, watch mode, one-click scan and sort, Stop watching, FFmpeg-missing message, packaged Windows app."],
         ["Android 0.1.0", "18 December 2026", "First preview of Find My Photos: Drive folder scan, selfie search, save matches."],
+        ["Android 0.3.0", "19 December 2026", "20 MB build, faster smaller face model, scan with screen off, strong and possible matches, This is me / Not me, onboarding."],
     ], [2.2, 3, 7]),
 ]

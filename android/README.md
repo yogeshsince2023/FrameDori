@@ -8,7 +8,7 @@ a face fingerprint per face are stored, one small database per folder.
 1. Phone: Settings > About phone > tap "Build number" 7 times > Settings > Developer options > turn on USB debugging.
 2. Connect the phone by USB and accept the prompt on the phone.
 3. On the PC, from the project folder:
-   `E:\Android\Sdk\platform-tools\adb.exe install -r dist\FindMyPhotos-0.1.0-debug.apk`
+   `E:\Android\Sdk\platform-tools\adb.exe install -r dist\FindMyPhotos-0.3.0.apk`
    (or copy the .apk to the phone, open it and allow "install unknown apps").
 
 ## Drive API key (free)

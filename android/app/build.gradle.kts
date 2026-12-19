@@ -37,5 +37,5 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
-    implementation("org.opencv:opencv:4.11.0")   // same YuNet + SFace code path as the Windows app
+    implementation("org.opencv:opencv:4.13.0")   // same YuNet + SFace code path as the Windows app
 }

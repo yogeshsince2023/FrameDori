@@ -11,7 +11,7 @@ META = {
         ("Version", "1.2.0 (matches software version 1.2.0)"),
         ("Date", "19 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
-                       "and the Find My Photos Android preview 0.1.0"),
+                       "and the Find My Photos Android 0.3.0"),
         ("Who should read it", "Whoever installs the software: an IT person, a team lead, or the end user. "
                                "No programming knowledge is needed for Options A and B."),
         ("Companion document", "Video AutoFilter - User Manual (how to use the software once installed)"),
@@ -201,14 +201,14 @@ BLOCKS = [
     ("note", "Not tested", "This route has not been tried on Codex, Cursor or Antigravity. The commands underneath are the same, so it should work, but confirm with a small folder first."),
 
     ("h1", "Option D: install the Android app (preview)"),
-    ("note", "Not tested", "The Android app is a first preview (version 0.1.0). It builds, installs and opens in a phone emulator. Face matching, Google Drive access, speed and saving photos have **not** been run on a real phone yet. Treat it as a demonstration, not a finished product."),
+    ("note", "Not tested", "The Android app is version 0.3.0. It was tested on one phone (local scan, people grouping, find me, saving) but not on other phone models, low-memory phones, or a full Google Drive rescan. Treat it as a preview."),
     ("h2", "What it does"),
     ("p", "The person pastes the link of a Google Drive folder that has been shared with \"Anyone with the link\". The app lists the photos, downloads them one at a time, and keeps only a small thumbnail and a face fingerprint for each. "
           "It does not keep the photos, so the whole folder (for example 33 GB) never has to fit on the phone. Then the user takes a selfie, or picks photos of themselves, and the app shows every photo they appear in."),
     ("h2", "What you need"),
     ("ul", [
         "An Android phone running Android 10 or newer.",
-        "The file `FindMyPhotos-0.1.0-debug.apk` (123 MB). It is a test build, not signed for the Play Store.",
+        "The file `FindMyPhotos-0.3.0.apk` (20 MB). It is signed with a test key, not a Play Store key.",
         "A free Google Drive API key (steps below). The key is built into the app, so end users do not need their own.",
         "The Drive folder shared as **Anyone with the link, Viewer**. A private folder cannot be read with a key alone.",
     ]),
@@ -227,14 +227,14 @@ BLOCKS = [
     ("p", "**Simplest:** copy the APK to the phone (USB cable, Drive, or email), open it from the Files app, and allow **Install unknown apps** for that app when asked."),
     ("p", "**From a PC with Android debugging.** On the phone, turn on developer options: **Settings, About phone**, tap **Build number** seven times. Then open **Developer options** and turn on **USB debugging**. "
           "Connect the phone by USB, accept the prompt on the phone, and run:"),
-    ("code", "E:\\Android\\Sdk\\platform-tools\\adb.exe install -r dist\\FindMyPhotos-0.1.0-debug.apk"),
+    ("code", "E:\\Android\\Sdk\\platform-tools\\adb.exe install -r dist\\FindMyPhotos-0.3.0.apk"),
     ("p", "**Without a cable (wireless debugging, Android 11 or newer).** The phone and the PC must be on the same Wi-Fi."),
     ("ol", [
         "On the phone open **Settings, Developer options, Wireless debugging** and turn it on. Keep this screen open.",
         "Tap **Pair device with pairing code**. The phone shows an IP address with a port, and a six-digit code.",
         "On the PC run `adb pair <IP>:<pairing port>` and type the six-digit code when asked.",
         "Back on the **Wireless debugging** screen, read the **IP address & Port** shown at the top (this port is different from the pairing port) and run `adb connect <IP>:<port>`.",
-        "Run `adb install -r dist\\FindMyPhotos-0.1.0-debug.apk`.",
+        "Run `adb install -r dist\\FindMyPhotos-0.3.0.apk`.",
     ]),
     ("note", "Note", "The port changes every time Wireless debugging is switched off and on. If `adb connect` fails, read the current IP and port from the phone again."),
     ("h2", "Known limits of the preview"),
@@ -331,7 +331,7 @@ BLOCKS = [
     ("table", ["Package", "Contents"], [
         ["`Video-AutoFilter-windows.zip` (131 MB)", "`Video AutoFilter.exe`, the `_internal` folder (Python runtime, OpenCV, Pillow, both face models). FFmpeg is not included."],
         ["`media-autofilter-1.2.0.zip` (36 MB)", "`SKILL.md` (instructions for Claude), `AGENTS.md` (same for other agents), `INSTALL.md`, `app.py`, `cli.py`, `library.py`, `edit.py`, `doctor.py`, `test_library.py`, `Video AutoFilter.cmd`, `pyproject.toml`, `uv.lock`, and the `models` folder (face models and licences)."],
-        ["`FindMyPhotos-0.1.0-debug.apk` (123 MB)", "The Android preview app, with the face models inside. Large because the OpenCV libraries are included uncompressed for two phone architectures."],
+        ["`FindMyPhotos-0.3.0.apk` (20 MB)", "The Android preview app, with the face models inside. Small because only the 64-bit phone build is included and the face model is compressed."],
         ["`android` folder", "Source code of the Android app, `README.md`, and `build.cmd` to rebuild it."],
     ], [4, 8]),
 

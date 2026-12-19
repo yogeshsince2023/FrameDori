@@ -132,6 +132,17 @@ def bucket(w, h, exact):
     name, value = min(STANDARD.items(), key=lambda kv: abs(kv[1] / r - 1))
     return name if abs(value / r - 1) <= TOLERANCE else exact
 
+def norm_shape(text):
+    """A rule shape as typed ('1080:1920', '10:14', '1.91:1') -> the name scans give that ratio ('9:16', '5:7', '1.91:1')."""
+    a, b = (float(x) for x in text.split(":"))
+    exact = text
+    if a.is_integer() and b.is_integer():
+        f = Fraction(int(a), int(b))
+        exact = f"{f.numerator}:{f.denominator}"
+    return bucket(a / b, 1, exact)
+
+OUTPUT_MARK = ".framedori-output"   # sort() puts this in each folder it creates, so later scans skip it
+
 def capture_date(text, fallback):
     """'2024:05:01 10:00:00' (EXIF) or '2024-05-01T10:00:00.000Z' (video) -> '2024-05-01 10:00:00'."""
     try:  # video creation_time is UTC ('...Z'): show it in this PC's local time, like photo EXIF
@@ -368,7 +379,7 @@ def scan(folder, report, stop, skip=None, settle=0):
         issues.append(str(error))
     for root, dirs, files in os.walk(folder, onerror=walk_error):
         if Path(root) == Path(folder):
-            dirs[:] = [d for d in dirs if not skip(d)]
+            dirs[:] = [d for d in dirs if not skip(d) and not (Path(root) / d / OUTPUT_MARK).exists()]
         dirs.sort()
         paths.extend(Path(root) / f for f in sorted(files) if Path(f).suffix.lower() in VIDEO_TYPES | PHOTO_TYPES)
     if settle:  # a file still being copied in is left for the next round

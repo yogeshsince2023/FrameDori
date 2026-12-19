@@ -209,8 +209,9 @@ def platforms(folder, a):
         for text in getattr(a, opt):
             name, _, shapes = text.partition("=")
             shapes = [x.strip() for x in shapes.split(",") if x.strip()]
-            if not name.strip() or not shapes or not all(re.fullmatch(r"\d+(\.\d+)?:\d+", x) for x in shapes):
+            if not name.strip() or not shapes or not all(re.fullmatch(r"\d+(\.\d+)?:[1-9]\d*", x) for x in shapes):
                 fail(f"--{opt} {text!r}: write it as platform=9:16,4:5")
+            shapes = [library.norm_shape(x) for x in shapes]  # 1080:1920 means 9:16
             key = library.platform_key(name) or name.strip().lower()
             if key not in found:  # a platform asked for in chat with no folder yet: make one on first copy
                 found[key] = [folder / name.strip(), []]
@@ -256,6 +257,7 @@ def sort(folder, a, settle=0):
     result = []
     for name, vids in groups.items():
         target = folder / name
+        fresh = not target.exists()   # a folder that was already there may hold originals: never mark it
         copied = 0
         for f in todo[name]:
             if a.dry_run:
@@ -266,6 +268,8 @@ def sort(folder, a, settle=0):
                 copied += 1
             except OSError as exc:
                 issues.append(f"{f} — {exc}")
+        if fresh and target.is_dir() and not a.dry_run:
+            (target / library.OUTPUT_MARK).write_bytes(b"")
         result.append({"folder": name, "path": str(target), "matched": len(vids),
                        ("would_copy" if a.dry_run else "copied"): len(todo[name]) if a.dry_run else copied,
                        "already_there": len(vids) - len(todo[name])})
