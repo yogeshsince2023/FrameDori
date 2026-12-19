@@ -111,6 +111,11 @@ def check_platforms():
     assert library.is_sort_output("Instagram + Facebook") and library.is_sort_output("all platforms")
     assert library.is_sort_output("snapchat", {"snapchat"}) and not library.is_sort_output("raw clips")
     assert library.norm_shape("1080:1920") == library.norm_shape("9:16") == "9:16"   # equal ratios are one shape
+    assert library.norm_shape("1.25:1") == library.norm_shape("5:4") == "5:4"       # decimals name the same shape
+    try:
+        library.norm_shape("0:1"); assert False, "0:1 must be refused"
+    except ValueError:
+        pass
     assert library.norm_shape("10:14") == "5:7" and library.norm_shape("1200:628") == "1.91:1"
 
     db = sqlite3.connect(":memory:")

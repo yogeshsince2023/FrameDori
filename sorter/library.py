@@ -134,12 +134,11 @@ def bucket(w, h, exact):
 
 def norm_shape(text):
     """A rule shape as typed ('1080:1920', '10:14', '1.91:1') -> the name scans give that ratio ('9:16', '5:7', '1.91:1')."""
-    a, b = (float(x) for x in text.split(":"))
-    exact = text
-    if a.is_integer() and b.is_integer():
-        f = Fraction(int(a), int(b))
-        exact = f"{f.numerator}:{f.denominator}"
-    return bucket(a / b, 1, exact)
+    x, y = text.split(":")
+    f = Fraction(x) / Fraction(y)   # '1.25:1' -> 5/4, the name a 5:4 photo gets
+    if f <= 0:
+        raise ValueError(f"{text!r} is not a shape")
+    return bucket(float(f), 1, f"{f.numerator}:{f.denominator}")
 
 OUTPUT_MARK = ".framedori-output"   # sort() puts this in each folder it creates, so later scans skip it
 

@@ -211,7 +211,10 @@ def platforms(folder, a):
             shapes = [x.strip() for x in shapes.split(",") if x.strip()]
             if not name.strip() or not shapes or not all(re.fullmatch(r"\d+(\.\d+)?:[1-9]\d*", x) for x in shapes):
                 fail(f"--{opt} {text!r}: write it as platform=9:16,4:5")
-            shapes = [library.norm_shape(x) for x in shapes]  # 1080:1920 means 9:16
+            try:
+                shapes = [library.norm_shape(x) for x in shapes]  # 1080:1920 means 9:16
+            except ValueError:
+                fail(f"--{opt} {text!r}: a shape cannot be zero")
             key = library.platform_key(name) or name.strip().lower()
             if key not in found:  # a platform asked for in chat with no folder yet: make one on first copy
                 found[key] = [folder / name.strip(), []]
