@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.Dialog
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -597,27 +598,44 @@ class MainActivity : Activity() {
     private fun saveAll(list: List<Hit>, say: (String) -> Unit = { setStatus(it) }) {
         val key = key()
         Thread {
-            var saved = 0; var skipped = 0; var failed = 0
-            val have = HashSet<String>()
-            contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media.DISPLAY_NAME),
-                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/Find My Photos%"), null)?.use { c -> while (c.moveToNext()) have.add(c.getString(0)) }
+            var saved = 0; var skipped = 0; var renamed = 0; var failed = 0
+            // What is already in the folder: name, size and where to read it. Same name alone is not "already saved".
+            class Have(val name: String, val size: Long, val uri: Uri)
+            val have = ArrayList<Have>()
+            val media = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            contentResolver.query(media, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE),
+                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/Find My Photos%"), null)?.use { c ->
+                while (c.moveToNext()) have.add(Have(c.getString(1) ?: "", c.getLong(2), ContentUris.withAppendedId(media, c.getLong(0))))
+            }
+            fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).toList()
             for (h in list) {
                 try {
-                    if (h.name in have) { skipped++; continue }
                     val data = if (h.id.startsWith("content://")) contentResolver.openInputStream(Uri.parse(h.id))!!.use { it.readBytes() } else Drive.original(h.id, key)
+                    val stem = h.name.substringBeforeLast('.'); val dot = if ('.' in h.name) "." + h.name.substringAfterLast('.') else ""
+                    val like = Regex(Regex.escape(stem) + """( \(\d+\))?""" + Regex.escape(dot))
+                    val same = have.filter { like.matches(it.name) && it.size == data.size.toLong() }
+                    var digest: List<Byte>? = null
+                    if (same.any { e ->
+                            digest = digest ?: sha(data)
+                            runCatching { sha(contentResolver.openInputStream(e.uri)!!.use { it.readBytes() }) == digest }.getOrDefault(false)
+                        }) { skipped++; continue }
+                    var name = h.name; var k = 1
+                    while (have.any { it.name == name }) { k++; name = "$stem ($k)$dot" }   // a different photo has this name: keep both
                     val ext = h.name.substringAfterLast('.', "").lowercase()
                     val mime = when (ext) { "png" -> "image/png"; "webp" -> "image/webp"; "heic", "heif" -> "image/heif"; else -> "image/jpeg" }
                     val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, h.name); put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name); put(MediaStore.Images.Media.MIME_TYPE, mime)
                         put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Find My Photos")
                     }
-                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("no space")
+                    val uri = contentResolver.insert(media, values) ?: throw java.io.IOException("no space")
                     contentResolver.openOutputStream(uri)!!.use { it.write(data) }
-                    saved++; have.add(h.name)
+                    saved++; if (name != h.name) renamed++
+                    have.add(Have(name, data.size.toLong(), uri))
                 } catch (e: Exception) { failed++ }
                 say("Saving ${n(saved + skipped + failed)} of ${n(list.size)}")
             }
-            say("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
+            say("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") +
+                (if (renamed > 0) ", $renamed renamed because another photo had the same name" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
             runOnUiThread { body.buzz() }
         }.start()
     }
@@ -766,7 +784,8 @@ class MainActivity : Activity() {
                             val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
                                 catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
                             val thumb = smallJpeg(bmp)
-                            st.add(f.id, f.name, thumb, engine.faces(bmp), bmp.width.toFloat() / bmp.height)
+                            val ratio = (if (src.isLocal) localRatio(this, f.id) else f.ratio) ?: (bmp.width.toFloat() / bmp.height)   // the original's shape, not the scaled copy's
+                            st.add(f.id, f.name, thumb, engine.faces(bmp), ratio)
                             bmp.recycle()
                             if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
                         } catch (e: Exception) { failed.incrementAndGet(); problem = e.message }

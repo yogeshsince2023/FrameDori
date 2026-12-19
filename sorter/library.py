@@ -686,7 +686,22 @@ def sort_plan(db, ids, platforms):
         groups.setdefault(target, []).append(vid)
     return groups, misfits
 
+def _sha256(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
 def already_copied(source, directory):
-    # shortcut: same name and size counts as copied before; upgrade to a hash if renamed copies matter
-    same = directory / source.name
-    return same.is_file() and same.stat().st_size == source.stat().st_size
+    """True when a file with the same bytes is already in `directory`, under the same name or the
+    ' (2)', ' (3)' name export_file gave it. Same name with different bytes is NOT a copy."""
+    if not directory.is_dir():
+        return False
+    size = source.stat().st_size
+    pattern = re.compile(re.escape(source.stem) + r"( \(\d+\))?" + re.escape(source.suffix) + "$")
+    same_size = [p for p in directory.iterdir() if pattern.match(p.name) and p.is_file() and p.stat().st_size == size]
+    if not same_size:
+        return False
+    digest = _sha256(source)
+    return any(_sha256(p) == digest for p in same_size)

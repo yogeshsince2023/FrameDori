@@ -451,7 +451,9 @@ class LibraryWindow:
         lines=[("Preview: nothing copied yet." if dry else "Done.")+f"  ({'videos and photos' if answer['type']=='all' else answer['type']+'s'})"]
         for f in answer["folders"]:
             lines.append(f"  {f['folder']:<28} {f['matched']:>5} files   "+(f"{f['would_copy']} to copy" if dry else f"{f['copied']} copied")+
-                         (f", {f['already_there']} already there" if f["already_there"] else ""))
+                         (f", {f['already_there']} already there" if f["already_there"] else "")+
+                         (f", {f['renamed']} renamed (same name, different photo)" if f.get("renamed") else "")+
+                         (f", {f['failed']} failed" if f.get("failed") else ""))
         if not answer["folders"]: lines.append("  No file fits these platforms.")
         if answer.get("duplicates"): lines.append(f"{len(answer['duplicates'])} identical duplicates skipped.")
         if answer.get("low_quality"): lines.append(f"{len(answer['low_quality'])} black or out-of-focus videos skipped.")

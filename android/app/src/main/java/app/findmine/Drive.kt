@@ -11,7 +11,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class DriveFile(val id: String, val name: String, val thumb: String?)
+/** `ratio` is width/height of the original as shown (rotation applied), when Drive reports it. */
+class DriveFile(val id: String, val name: String, val thumb: String?, val ratio: Float? = null)
 class DriveError(message: String) : Exception(message)
 
 /** Reads a Drive folder that is shared as "anyone with the link", with the app's API key (no sign-in). */
@@ -53,7 +54,7 @@ object Drive {
             var token: String? = null
             do {
                 val q = URLEncoder.encode("'$folder' in parents and trashed=false", "UTF-8")
-                val fields = URLEncoder.encode("nextPageToken,files(id,name,mimeType,thumbnailLink)", "UTF-8")
+                val fields = URLEncoder.encode("nextPageToken,files(id,name,mimeType,thumbnailLink,imageMediaMetadata(width,height,rotation))", "UTF-8")
                 var url = "$API/files?q=$q&fields=$fields&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&key=$key"
                 if (token != null) url += "&pageToken=$token"
                 val json = JSONObject(String(get(url)))
@@ -62,7 +63,12 @@ object Drive {
                     val f = files.getJSONObject(i)
                     val mime = f.getString("mimeType")
                     if (mime == FOLDER) folders.add(f.getString("id"))
-                    else if (mime.startsWith("image/")) out.add(DriveFile(f.getString("id"), f.getString("name"), f.optString("thumbnailLink").ifEmpty { null }))
+                    else if (mime.startsWith("image/")) {
+                        val m = f.optJSONObject("imageMediaMetadata")
+                        val w = m?.optInt("width") ?: 0; val h = m?.optInt("height") ?: 0
+                        val ratio = if (w > 0 && h > 0) (if (m!!.optInt("rotation") % 2 == 1) h.toFloat() / w else w.toFloat() / h) else null   // odd rotation = quarter turn
+                        out.add(DriveFile(f.getString("id"), f.getString("name"), f.optString("thumbnailLink").ifEmpty { null }, ratio))
+                    }
                 }
                 progress(out.size)
                 token = json.optString("nextPageToken").ifEmpty { null }

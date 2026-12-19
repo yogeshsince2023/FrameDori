@@ -154,6 +154,13 @@ def check_platforms():
         assert not library.already_copied(src, out)
         library.export_file(src, out)
         assert library.already_copied(src, out)
+        # a different photo with the same name and size is not a copy: it is saved as 'clip (2).mp4' once
+        other = tmp / "other" / "clip.mp4"
+        other.parent.mkdir()
+        other.write_bytes(b"zz")
+        assert not library.already_copied(other, out)
+        assert library.export_file(other, out).name == "clip (2).mp4"
+        assert library.already_copied(other, out) and library.already_copied(src, out)
 
 def check_edit():
     import edit

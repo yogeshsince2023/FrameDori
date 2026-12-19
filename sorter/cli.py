@@ -304,21 +304,24 @@ def sort(folder, a, settle=0):
     for name, vids in groups.items():
         target = folder / name
         fresh = not target.exists()   # a folder that was already there may hold originals: never mark it
-        copied = 0
+        copied = renamed = failed = 0
         for f in todo[name]:
             if a.dry_run:
                 continue
             print(f"Copying {f.name} -> {name}", file=sys.stderr)
             try:
-                library.export_file(f, target)
+                made = library.export_file(f, target)
                 copied += 1
+                renamed += made.name != f.name   # a different file already used the name
             except OSError as exc:
+                failed += 1
                 issues.append(f"{f} — {exc}")
         if fresh and target.is_dir() and not a.dry_run:
             (target / library.OUTPUT_MARK).write_bytes(b"")
         result.append({"folder": name, "path": str(target), "matched": len(vids),
                        ("would_copy" if a.dry_run else "copied"): len(todo[name]) if a.dry_run else copied,
-                       "already_there": len(vids) - len(todo[name])})
+                       "already_there": len(vids) - len(todo[name]),
+                       **({} if a.dry_run else {"renamed": renamed, "failed": failed})})
     return out({"source": str(folder), "dry_run": a.dry_run, "type": a.kind,
                 "platforms": {p.name: shapes for p, shapes in plat.items()},
                 "folders": result, "needs_crop": crop,

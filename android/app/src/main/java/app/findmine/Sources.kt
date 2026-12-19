@@ -43,6 +43,17 @@ fun localImages(ctx: Context): List<DriveFile> {
     return out
 }
 
+/** Width/height of the original photo as it is shown (EXIF turn applied), not of the scaled copy. */
+fun localRatio(ctx: Context, uri: String): Float? = runCatching {
+    val u = Uri.parse(uri)
+    val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it, null, b) }
+    val turn = ctx.contentResolver.openInputStream(u)!!.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+    val quarter = turn == ExifInterface.ORIENTATION_ROTATE_90 || turn == ExifInterface.ORIENTATION_ROTATE_270
+    if (b.outWidth <= 0 || b.outHeight <= 0) null
+    else if (quarter) b.outHeight.toFloat() / b.outWidth else b.outWidth.toFloat() / b.outHeight
+}.getOrNull()
+
 /** A phone photo at search size, turned upright. */
 fun localBitmap(ctx: Context, uri: String, max: Int = 1600): Bitmap {
     val u = Uri.parse(uri)

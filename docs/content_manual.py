@@ -11,7 +11,7 @@ META = {
         ("Version", "1.2.0 (matches software version 1.2.0)"),
         ("Date", "19 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
-                       "and the Find My Photos Android 0.3.0"),
+                       "and the Find My Photos Android 0.4.0"),
         ("Who should read it", "Anyone who sorts or searches photos and videos with the software: editors, social-media teams, "
                                "event photographers, and their managers."),
         ("Companion document", "Video AutoFilter - Installation Guide (how to install, update and remove the software)"),
@@ -354,7 +354,7 @@ BLOCKS = [
     ("p", "The first scan downloads every photo, so it is slow (for example about 25 minutes for 1,751 photos of 19 MB each). After that, searching is instant. Scanning can continue slowly in the background; it is safe to stop and resume."),
 
     ("h1", "The Android app: Find My Photos (preview)"),
-    ("note", "Not tested", "This is version 0.3.0, a preview. It was tested on one phone (scanning, people, find me, saving). Other phone models and a full Google Drive rescan are not tested yet. Report what you see."),
+    ("note", "Not tested", "This is version 0.4.0, a preview. It was tested on one phone (scanning, people, find me, saving). Other phone models and a full Google Drive rescan are not tested yet. Report what you see."),
     ("h2", "What it is for"),
     ("p", "An event team uploads photos to a Google Drive folder and shares the link. Guests then need to find their own photos among hundreds. In the app, a guest pastes the link, waits for the scan once, takes a selfie, and sees every photo they are in. The photos are not stored on the phone: only a small thumbnail and a face fingerprint per photo."),
     ("h2", "Using it"),
@@ -493,5 +493,6 @@ BLOCKS = [
         ["1.2.0", "15 December 2026", "Skips identical duplicates and black or blurry videos, sorting photos too, watch mode, one-click scan and sort, Stop watching, FFmpeg-missing message, packaged Windows app."],
         ["Android 0.1.0", "18 December 2026", "First preview of Find My Photos: Drive folder scan, selfie search, save matches."],
         ["Android 0.3.0", "19 December 2026", "20 MB build, faster smaller face model, scan with screen off, strong and possible matches, This is me / Not me, onboarding."],
+        ["Android 0.4.0", "19 December 2026", "Filter by platform shape or a custom ratio, save only the filtered photos, name people, same-name photos are compared by content and both kept, ratio measured from the original photo."],
     ], [2.2, 3, 7]),
 ]
