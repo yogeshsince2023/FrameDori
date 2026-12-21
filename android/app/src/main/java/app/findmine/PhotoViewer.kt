@@ -55,7 +55,10 @@ class ViewerCallbacks(
     val onReject: (Hit) -> Unit,
     val onConfirm: (Hit) -> Unit,
     val onSaveSingle: (Hit, cancelFlag: AtomicBoolean, onProgress: (String) -> Unit, onDone: (Boolean, String) -> Unit) -> Unit,
-    val onClosed: (lastViewedId: String?) -> Unit
+    val onClosed: (lastViewedId: String?) -> Unit,
+    val isFavorite: (String) -> Boolean = { false },
+    val onToggleFavorite: (String) -> Boolean = { false },
+    val onViewed: (String) -> Unit = {}
 )
 
 /**
@@ -99,6 +102,7 @@ class PhotoViewer(
     private lateinit var metaLineView: TextView
     private lateinit var statusView: TextView
     private lateinit var driveBtn: View
+    private lateinit var favIcon: ImageView
     private var openInDriveOverflow = false
     private var chromeVisible = true
     private var closed = false
@@ -318,6 +322,9 @@ class PhotoViewer(
         }
         actionRow.addView(viewerAction("Share", "share") { shareCurrent() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         actionRow.addView(viewerAction("Info", "info") { showDetailsSheet() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        val favAct = viewerAction("Favourite", "heart") { toggleFavoriteCurrent() }
+        favIcon = favAct.getChildAt(0) as ImageView
+        actionRow.addView(favAct, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         actionRow.addView(viewerAction("Save", "download") { saveCurrent() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         driveBtn = viewerAction("Drive", "external") { openInDrive() }
         actionRow.addView(driveBtn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
@@ -428,6 +435,8 @@ class PhotoViewer(
         statusView.visibility = View.GONE
         openInDriveOverflow = !hit.id.startsWith("content://")
         driveBtn.visibility = if (openInDriveOverflow) View.VISIBLE else View.GONE
+        paintFavorite(cb.isFavorite(hit.id))
+        cb.onViewed(hit.id)
 
         // Show cached high-res or thumbnail immediately.
         val cached = previewCache.get(hit.id)
@@ -706,6 +715,20 @@ class PhotoViewer(
         d.setContentView(box)
         d.show()
         d.window?.setLayout((activity.resources.displayMetrics.widthPixels * 0.92f).toInt(), WRAP_CONTENT)
+    }
+
+    private fun paintFavorite(fav: Boolean) {
+        val resName = if (fav) "ic_heart_fill" else "ic_heart"
+        favIcon.setImageResource(activity.resources.getIdentifier(resName, "drawable", activity.packageName))
+        if (fav) favIcon.clearColorFilter() else favIcon.setColorFilter(Color.WHITE)
+    }
+
+    private fun toggleFavoriteCurrent() {
+        val hit = currentHit ?: return
+        val nowFav = cb.onToggleFavorite(hit.id)
+        paintFavorite(nowFav)
+        root.buzz()
+        Toast.makeText(activity, if (nowFav) "Added to Favourites" else "Removed from Favourites", Toast.LENGTH_SHORT).show()
     }
 
     private fun openInDrive() {

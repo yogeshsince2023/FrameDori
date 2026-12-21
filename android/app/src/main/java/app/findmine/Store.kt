@@ -13,14 +13,24 @@ class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Lo
 
 /** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
 class Store(ctx: Context, folderId: String) :
-    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 5) {
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         // exact = 1 when ratio was read from the original photo, 0 when it came from the thumbnail (refreshed in the background)
-        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL, exact INTEGER DEFAULT 0)")
+        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL, exact INTEGER DEFAULT 0, size_bytes INTEGER, date_ms INTEGER, width INTEGER, height INTEGER, folder TEXT, mime TEXT, media_type TEXT DEFAULT 'photo', duration_ms INTEGER, fps REAL, has_audio INTEGER)")
         db.execSQL("CREATE TABLE face(file TEXT, feature BLOB, size REAL, front INTEGER, crop BLOB)")
         db.execSQL("CREATE INDEX face_file ON face(file)")
         db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
+        createV6Tables(db)
     }
+
+    private fun createV6Tables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS favorite(file TEXT PRIMARY KEY, added_at INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, created_at INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS collection_item(collection_id INTEGER, file TEXT, added_at INTEGER, PRIMARY KEY(collection_id, file))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS activity_log(file TEXT, kind TEXT, ts INTEGER, PRIMARY KEY(file, kind))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS filter_preset(name TEXT PRIMARY KEY, config TEXT)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
         if (o < 2) db.execSQL("ALTER TABLE face ADD COLUMN crop BLOB")
         if (o < 3) {   // photos scanned before shapes were stored: the thumbnail has the same shape as the original
@@ -38,6 +48,20 @@ class Store(ctx: Context, folderId: String) :
         }
         if (o < 4) db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
         if (o < 5) db.execSQL("ALTER TABLE file ADD COLUMN exact INTEGER DEFAULT 0")
+        if (o < 6) {
+            db.beginTransaction()
+            try {
+                for (col in listOf(
+                    "size_bytes INTEGER", "date_ms INTEGER", "width INTEGER", "height INTEGER",
+                    "folder TEXT", "mime TEXT", "media_type TEXT DEFAULT 'photo'",
+                    "duration_ms INTEGER", "fps REAL", "has_audio INTEGER"
+                )) {
+                    runCatching { db.execSQL("ALTER TABLE file ADD COLUMN $col") }
+                }
+                createV6Tables(db)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
     }
 
     /** Photos whose shape still comes from the thumbnail. */
@@ -179,4 +203,175 @@ class Store(ctx: Context, folderId: String) :
 
     private fun pack(v: FloatArray): ByteArray { val b = ByteBuffer.allocate(v.size * 4); v.forEach { b.putFloat(it) }; return b.array() }
     private fun unpack(b: ByteArray): FloatArray { val bb = ByteBuffer.wrap(b); return FloatArray(b.size / 4) { bb.getFloat() } }
+
+    // ---- Phase 2 & 3: metadata, favourites, collections, activity, presets ----
+
+    @Synchronized fun allMeta(): Map<String, ItemMeta> =
+        readableDatabase.rawQuery(
+            "SELECT id,name,ratio,size_bytes,date_ms,width,height,folder,mime,media_type,duration_ms,fps,has_audio FROM file",
+            null
+        ).use { c ->
+            val map = HashMap<String, ItemMeta>(c.count * 2)
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                map[id] = ItemMeta(
+                    id = id,
+                    name = c.getString(1) ?: id,
+                    ratio = if (c.isNull(2)) null else c.getFloat(2),
+                    sizeBytes = if (c.isNull(3)) null else c.getLong(3),
+                    dateMs = if (c.isNull(4)) null else c.getLong(4),
+                    width = if (c.isNull(5)) null else c.getInt(5),
+                    height = if (c.isNull(6)) null else c.getInt(6),
+                    folder = if (c.isNull(7)) null else c.getString(7),
+                    mime = if (c.isNull(8)) null else c.getString(8),
+                    mediaType = if (c.isNull(9)) "photo" else c.getString(9),
+                    durationMs = if (c.isNull(10)) null else c.getLong(10),
+                    fps = if (c.isNull(11)) null else c.getFloat(11),
+                    hasAudio = if (c.isNull(12)) null else c.getInt(12) == 1
+                )
+            }
+            map
+        }
+
+    @Synchronized fun updateMeta(items: List<ItemMeta>) {
+        if (items.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (m in items) {
+                val cv = ContentValues().apply {
+                    m.sizeBytes?.let { put("size_bytes", it) }
+                    m.dateMs?.let { put("date_ms", it) }
+                    m.width?.let { put("width", it) }
+                    m.height?.let { put("height", it) }
+                    m.folder?.let { put("folder", it) }
+                    m.mime?.let { put("mime", it) }
+                    put("media_type", m.mediaType)
+                    m.durationMs?.let { put("duration_ms", it) }
+                    m.fps?.let { put("fps", it) }
+                    m.hasAudio?.let { put("has_audio", if (it) 1 else 0) }
+                    m.ratio?.let { put("ratio", it); put("exact", 1) }
+                }
+                db.update("file", cv, "id=?", arrayOf(m.id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun isFavorite(id: String): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM favorite WHERE file=?", arrayOf(id)).use { it.moveToFirst() }
+
+    @Synchronized fun favoriteIds(): Set<String> =
+        readableDatabase.rawQuery("SELECT file FROM favorite", null).use { c ->
+            val s = HashSet<String>(); while (c.moveToNext()) s.add(c.getString(0)); s
+        }
+
+    @Synchronized fun toggleFavorite(id: String): Boolean {
+        val db = writableDatabase
+        return if (isFavorite(id)) {
+            db.delete("favorite", "file=?", arrayOf(id))
+            false
+        } else {
+            db.insertWithOnConflict("favorite", null, ContentValues().apply {
+                put("file", id); put("added_at", System.currentTimeMillis())
+            }, SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+    }
+
+    @Synchronized fun favorites(): List<Hit> =
+        readableDatabase.rawQuery(
+            "SELECT f.id,f.name FROM favorite fav JOIN file f ON f.id=fav.file ORDER BY fav.added_at DESC",
+            null
+        ).use { c ->
+            val l = ArrayList<Hit>(); while (c.moveToNext()) l.add(Hit(c.getString(0), c.getString(1), 0f)); l
+        }
+
+    @Synchronized fun collections(): List<NamedCollection> =
+        readableDatabase.rawQuery(
+            "SELECT c.id,c.name,COUNT(ci.file) FROM collection c LEFT JOIN collection_item ci ON c.id=ci.collection_id GROUP BY c.id ORDER BY c.name COLLATE NOCASE",
+            null
+        ).use { c ->
+            val l = ArrayList<NamedCollection>()
+            while (c.moveToNext()) l.add(NamedCollection(c.getLong(0), c.getString(1), c.getInt(2)))
+            l
+        }
+
+    @Synchronized fun createCollection(name: String): Long? {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return null
+        return runCatching {
+            writableDatabase.insertOrThrow("collection", null, ContentValues().apply {
+                put("name", trimmed); put("created_at", System.currentTimeMillis())
+            })
+        }.getOrNull()
+    }
+
+    @Synchronized fun deleteCollection(id: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("collection_item", "collection_id=?", arrayOf(id.toString()))
+            db.delete("collection", "id=?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun addToCollection(collectionId: Long, fileIds: Collection<String>) {
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            for (fid in fileIds) {
+                db.insertWithOnConflict("collection_item", null, ContentValues().apply {
+                    put("collection_id", collectionId); put("file", fid); put("added_at", now)
+                }, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun collectionItems(collectionId: Long): List<Hit> =
+        readableDatabase.rawQuery(
+            "SELECT f.id,f.name FROM collection_item ci JOIN file f ON f.id=ci.file WHERE ci.collection_id=? ORDER BY ci.added_at DESC",
+            arrayOf(collectionId.toString())
+        ).use { c ->
+            val l = ArrayList<Hit>(); while (c.moveToNext()) l.add(Hit(c.getString(0), c.getString(1), 0f)); l
+        }
+
+    @Synchronized fun recordActivity(fileId: String, kind: String) {
+        writableDatabase.insertWithOnConflict("activity_log", null, ContentValues().apply {
+            put("file", fileId); put("kind", kind); put("ts", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized fun recentActivity(kind: String, limit: Int = 30): List<Hit> =
+        readableDatabase.rawQuery(
+            "SELECT f.id,f.name FROM activity_log a JOIN file f ON f.id=a.file WHERE a.kind=? ORDER BY a.ts DESC LIMIT ?",
+            arrayOf(kind, limit.toString())
+        ).use { c ->
+            val l = ArrayList<Hit>(); while (c.moveToNext()) l.add(Hit(c.getString(0), c.getString(1), 0f)); l
+        }
+
+    @Synchronized fun clearActivity(kind: String) {
+        writableDatabase.delete("activity_log", "kind=?", arrayOf(kind))
+    }
+
+    @Synchronized fun savePreset(name: String, configJson: String) {
+        if (name.isBlank()) return
+        writableDatabase.insertWithOnConflict("filter_preset", null, ContentValues().apply {
+            put("name", name.trim()); put("config", configJson)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized fun presets(): Map<String, String> =
+        readableDatabase.rawQuery("SELECT name,config FROM filter_preset ORDER BY name COLLATE NOCASE", null).use { c ->
+            val m = LinkedHashMap<String, String>()
+            while (c.moveToNext()) m[c.getString(0)] = c.getString(1)
+            m
+        }
+
+    @Synchronized fun deletePreset(name: String) {
+        writableDatabase.delete("filter_preset", "name=?", arrayOf(name))
+    }
 }
