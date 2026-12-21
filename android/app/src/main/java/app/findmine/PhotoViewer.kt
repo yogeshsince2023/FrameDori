@@ -59,7 +59,9 @@ class ViewerCallbacks(
     val isFavorite: (String) -> Boolean = { false },
     val onToggleFavorite: (String) -> Boolean = { false },
     val onViewed: (String) -> Unit = {},
-    val onEdit: ((Hit) -> Unit)? = null
+    val onEdit: ((Hit) -> Unit)? = null,
+    val onPlayVideo: ((Hit) -> Unit)? = null,
+    val videoDurationOf: (String) -> Long? = { null }
 )
 
 /**
@@ -95,6 +97,7 @@ class PhotoViewer(
     private var dialog: Dialog? = null
     private lateinit var root: FrameLayout
     private lateinit var imageView: ZoomImageView
+    private lateinit var playOverlay: LinearLayout
     private lateinit var spinner: ProgressBar
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
@@ -276,6 +279,21 @@ class PhotoViewer(
         spinner = ProgressBar(activity).apply { isIndeterminate = true; visibility = View.GONE }
         frame.addView(spinner, FrameLayout.LayoutParams(activity.dp(30), activity.dp(30), Gravity.CENTER))
 
+        playOverlay = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(activity.dp(20), activity.dp(14), activity.dp(20), activity.dp(14))
+            background = activity.shape(0xCC0E0F10.toInt(), 20, C.line)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Play video"
+            addView(activity.label("▶  Play video", 16f, C.accent, true))
+            setOnClickListener { currentHit?.let { cb.onPlayVideo?.invoke(it) } }
+            pressable()
+        }
+        frame.addView(playOverlay, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+
         // Top bar: Back/Close, Counter, Overflow
         topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -440,6 +458,19 @@ class PhotoViewer(
         paintFavorite(cb.isFavorite(hit.id))
         cb.onViewed(hit.id)
 
+        // Show video overlay or load photo bitmap
+        val isVideo = PhotoLogic.isVideoFile(hit.name, hit.id, null)
+        playOverlay.visibility = if (isVideo && cb.onPlayVideo != null) View.VISIBLE else View.GONE
+        if (isVideo) {
+            imageView.setImageBitmap(cb.thumbOf(hit.id))
+            spinner.visibility = View.GONE
+            val dur = VideoLogic.formatDuration(cb.videoDurationOf(hit.id))
+            metaLineView.text = if (dur.isNotBlank()) "Video · $dur" else "Video"
+            loadMetaAsync(hit, token)
+            preloadNeighbors(currentIndex, token)
+            return
+        }
+
         // Show cached high-res or thumbnail immediately.
         val cached = previewCache.get(hit.id)
         if (cached != null) {
@@ -485,8 +516,8 @@ class PhotoViewer(
             for (nHit in neighbors) {
                 if (token != loadToken.get() || closed) return@execute
                 if (previewCache.get(nHit.id) != null) continue
-                // Only prefetch local photos automatically; Drive originals should not be bulk-fetched.
-                if (!nHit.id.startsWith("content://")) continue
+                // Only prefetch local photos automatically; Drive originals and videos should not be bitmap-fetched.
+                if (!nHit.id.startsWith("content://") || PhotoLogic.isVideoFile(nHit.name, nHit.id, null)) continue
                 val bmp = loadDisplayBitmap(nHit, key, maxSide = 1600)
                 if (bmp != null && token == loadToken.get() && !closed) previewCache.put(nHit.id, bmp)
             }

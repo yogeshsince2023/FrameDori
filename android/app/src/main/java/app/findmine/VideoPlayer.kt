@@ -161,7 +161,7 @@ class VideoPlayerDialog(
         editBtn.setOnClickListener {
             vv.pause(); playBtn.text = "Play"
             val dur = (vv.duration.takeIf { it > 0 }?.toLong()) ?: meta?.durationMs ?: 0L
-            VideoEditorDialog(activity, hit, dur).show()
+            VideoEditorDialog(activity, hit, dur, meta?.sizeBytes).show()
         }
         shareBtn.setOnClickListener {
             val send = Intent(Intent.ACTION_SEND).apply {

@@ -60,6 +60,83 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
         else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
+    private fun hasFullMediaAccess(): Boolean = hasImagePermission() && hasVideoPermission()
+
+    private fun openAppSettings() {
+        runCatching {
+            val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+            }
+            startActivity(intent)
+        }.onFailure { toast("Open Android Settings → Apps → Find My Photos → Permissions") }
+    }
+
+    private fun probeInaccessibleMedia(st: Store, src: Source) {
+        if (!src.isLocal) {
+            inaccessibleIds.clear()
+            return
+        }
+        val list = st.all()
+        Thread {
+            val blocked = HashSet<String>()
+            val canImg = hasImagePermission()
+            val canVid = hasVideoPermission()
+            for (h in list) {
+                if (!h.id.startsWith("content://")) continue
+                val isVid = PhotoLogic.isVideoFile(h.name, h.id, itemMeta[h.id]?.mediaType)
+                if ((isVid && !canVid) || (!isVid && !canImg)) {
+                    blocked.add(h.id)
+                    continue
+                }
+                // Under Android 14+ Selected Photos Access, verify each URI is actually readable.
+                val readable = runCatching {
+                    contentResolver.query(Uri.parse(h.id), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true
+                }.getOrDefault(false)
+                if (!readable) blocked.add(h.id)
+            }
+            val changed = blocked != inaccessibleIds
+            inaccessibleIds.clear()
+            inaccessibleIds.addAll(blocked)
+            if (changed) {
+                runOnUiThread {
+                    if (store === st && currentTab == Tab.LIBRARY) showTab(Tab.LIBRARY)
+                }
+            }
+        }.start()
+    }
+
+    private fun confirmClearCachedData() {
+        val st = store ?: return
+        val (d, box) = sheet()
+        box.addView(label("Clear cached media data?", 20f, C.text, true))
+        box.addView(label("This removes cached thumbnails, face fingerprints, collections and history for ${active?.title ?: "this source"}. Your original files on the phone are not deleted.", 14f, C.text2), lp(8, 0))
+        val row = LinearLayout(this)
+        row.addView(button("Cancel", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(button("Clear cache", null, Look.PRIMARY) {
+            d.dismiss()
+            Thread {
+                st.clearCachedMediaData()
+                cache.evictAll()
+                runOnUiThread {
+                    photos = emptyList(); itemMeta = emptyMap(); people = null
+                    results = emptyList(); selectedIds.clear(); selectionMode = false
+                    inaccessibleIds.clear()
+                    toast("Cached media data cleared")
+                    showTab(Tab.LIBRARY)
+                }
+            }.start()
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        box.addView(row, lp(16, 0))
+        showSheet(d, box)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val st = store
+        val src = active
+        if (st != null && src != null && src.isLocal) probeInaccessibleMedia(st, src)
+    }
+
     private fun requestVideoPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             val req = if (Build.VERSION.SDK_INT >= 34) {
@@ -88,6 +165,7 @@ class MainActivity : Activity() {
     private var videoState = VideoFilterState()
     private var gridCols = 3
     private var includeScreenshots = false
+    private val inaccessibleIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val selectedIds = LinkedHashSet<String>()
     private var selectionMode = false
     private var selectionSummaryView: TextView? = null
@@ -307,12 +385,13 @@ class MainActivity : Activity() {
         return list.filter { r[it.id]?.let(f::fits) == true }
     }
 
-    /** Full Library view: media type + video filters + shape filter + search + orientation + format + folder + sort order. */
+    /** Full Library view: excludes inaccessible URIs under restricted access, applies media type + video + shape + gallery filters + sort. */
     private fun libraryItems(): List<Hit> {
         val ratios = store?.ratios() ?: emptyMap()
         val filtered = photos.filter { h ->
-            val m = itemMeta[h.id]
-            VideoLogic.matches(m, videoState) && GalleryLogic.matches(h, m, galleryState, filter, ratios[h.id])
+            h.id !in inaccessibleIds &&
+                VideoLogic.matches(itemMeta[h.id], videoState) &&
+                GalleryLogic.matches(h, itemMeta[h.id], galleryState, filter, ratios[h.id])
         }
         return GalleryLogic.sort(filtered, itemMeta, galleryState.sort)
     }
@@ -388,12 +467,19 @@ class MainActivity : Activity() {
 
         if (photos.isNotEmpty() || src.isLocal) {
             head.addView(mediaTypeBar(), lp(10))
-            if (src.isLocal && !hasVideoPermission() && videoState.mediaType != MediaTypeFilter.PHOTOS) {
-                head.addView(card(
-                    label("Video access is off", 15f, C.text, true),
-                    label("Allow video access to find and filter videos on this phone. Photos still work without it.", 13f, C.text2),
-                    button("Enable video access", "folder", Look.PRIMARY) { requestVideoPermission() }
-                ), lp(10))
+            if (src.isLocal && (!hasFullMediaAccess() || inaccessibleIds.isNotEmpty())) {
+                val hiddenCount = inaccessibleIds.size
+                val title = if (!hasImagePermission() && !hasVideoPermission()) "Media access is off"
+                            else if (!hasVideoPermission()) "Limited media access (video off)"
+                            else "Limited media access"
+                val desc = if (hiddenCount > 0) "$hiddenCount previously indexed item${if (hiddenCount == 1) "" else "s"} hidden while access is restricted. Records and names are preserved."
+                           else "Allow access to view and filter all photos and videos on this phone. Previously indexed records are preserved."
+                val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+                btnRow.addView(button("Manage media access", "folder", Look.PRIMARY) {
+                    if (!hasVideoPermission() && hasImagePermission()) requestVideoPermission() else openAppSettings()
+                }.apply { minimumHeight = dp(40); setPadding(dp(12), 0, dp(12), 0) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.3f).apply { rightMargin = dp(6) })
+                btnRow.addView(button("Clear cache", null, Look.OUTLINE) { confirmClearCachedData() }.apply { minimumHeight = dp(40); setPadding(dp(10), 0, dp(10), 0) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.9f))
+                head.addView(card(label(title, 15f, C.text, true), label(desc, 12f, C.text2), btnRow), lp(10))
             }
             if (photos.isNotEmpty()) {
                 head.addView(libraryToolbar(), lp(10))
@@ -461,10 +547,9 @@ class MainActivity : Activity() {
                 if (h.id in selectedIds) selectedIds.remove(h.id) else selectedIds.add(h.id)
                 if (selectedIds.isEmpty()) selectionMode = false
                 showTab(Tab.LIBRARY)
-            } else if (isVid) {
-                VideoPlayerDialog(this, h, meta).show()
             } else {
-                openViewer(collection().filter { !VideoLogic.isVideo(itemMeta[it.id]) }, h.id, review = false, onClosed = onClosed)
+                // Unified mixed-media swipe navigation across photos and videos in the filtered order.
+                openViewer(collection(), h.id, review = false, onClosed = onClosed)
             }
         }
         frame.setOnLongClickListener {
@@ -698,7 +783,14 @@ class MainActivity : Activity() {
                 .put("ori", galleryState.orientation.name)
                 .put("fmt", galleryState.format.name)
                 .put("sort", galleryState.sort.name)
+                .put("folder", galleryState.folder ?: "")
                 .put("shape", filter?.name ?: "")
+                .put("customW", custom?.takeIf { filter === it }?.ratios?.firstOrNull()?.toDouble() ?: 0.0)
+                .put("mediaType", videoState.mediaType.name)
+                .put("duration", videoState.duration.name)
+                .put("resolution", videoState.resolution.name)
+                .put("audio", videoState.audio.name)
+                .put("minFps", videoState.minFps?.toDouble() ?: -1.0)
                 .toString()
             store?.savePreset(nm, json)
             d.dismiss(); toast("Saved preset \"$nm\"")
@@ -713,10 +805,24 @@ class MainActivity : Activity() {
                 query = o.optString("q", ""),
                 orientation = OrientationFilter.entries.firstOrNull { it.name == o.optString("ori") } ?: OrientationFilter.ALL,
                 format = FormatFilter.entries.firstOrNull { it.name == o.optString("fmt") } ?: FormatFilter.ALL,
-                sort = SortOrder.entries.firstOrNull { it.name == o.optString("sort") } ?: SortOrder.NEWEST
+                sort = SortOrder.entries.firstOrNull { it.name == o.optString("sort") } ?: SortOrder.NEWEST,
+                folder = o.optString("folder", "").ifBlank { null }
+            )
+            videoState = VideoFilterState(
+                mediaType = MediaTypeFilter.entries.firstOrNull { it.name == o.optString("mediaType") } ?: MediaTypeFilter.ALL,
+                duration = DurationPreset.entries.firstOrNull { it.name == o.optString("duration") } ?: DurationPreset.ANY,
+                resolution = ResolutionPreset.entries.firstOrNull { it.name == o.optString("resolution") } ?: ResolutionPreset.ANY,
+                audio = AudioFilter.entries.firstOrNull { it.name == o.optString("audio") } ?: AudioFilter.ANY,
+                minFps = o.optDouble("minFps", -1.0).takeIf { it > 0.0 }?.toFloat()
             )
             val sName = o.optString("shape", "")
-            filter = if (sName.isBlank()) null else (Shapes.platforms + Shapes.sizes).firstOrNull { it.name == sName } ?: custom?.takeIf { it.name == sName }
+            val customRatio = o.optDouble("customW", 0.0).toFloat()
+            filter = when {
+                sName.isBlank() -> null
+                (Shapes.platforms + Shapes.sizes).any { it.name == sName } -> (Shapes.platforms + Shapes.sizes).first { it.name == sName }
+                customRatio > 0f -> Shape(sName, listOf(customRatio)).also { custom = it }
+                else -> custom?.takeIf { it.name == sName }
+            }
         }
     }
 
@@ -875,6 +981,25 @@ class MainActivity : Activity() {
     }
 
     private fun scanCard(src: Source): View {
+        val (cnt, faces) = store?.counts() ?: (0 to 0)
+        // Compact single-row card once media is indexed and not actively scanning (more space for the grid).
+        if (!scanning && cnt > 0) {
+            val sub = label(mediaSummary(cnt, faces, store?.videoCount() ?: 0), 13f, C.text2).also { scanSub = it }
+            val scanBtn = button("Scan", "refresh", Look.QUIET) { toggleScan(src) }.apply {
+                minimumHeight = dp(38); setPadding(dp(12), 0, dp(12), 0)
+            }
+            scanAction = scanBtn.getChildAt(scanBtn.childCount - 1) as TextView
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(sub)
+            }
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(info, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+                addView(scanBtn)
+            }
+            return card(row).apply { setPadding(dp(14), dp(10), dp(10), dp(10)) }
+        }
         val sv = ScanView(this).also { scanView = it; it.idle = !scanning }
         val title = label("", 17f, C.text, true).also { scanTitle = it }
         val sub = label("", 13f, C.text2).also { scanSub = it }
@@ -892,12 +1017,12 @@ class MainActivity : Activity() {
     private fun paintScan() {
         val (cnt, faces) = store?.counts() ?: (0 to 0)
         if (scanning) {
-            scanTitle?.text = "Looking through photos"; scanSub?.text = if (scanTotal == 0) scanNote else "${n(scanDone)} of ${n(scanTotal)}" + eta(); scanAction?.text = "Pause"
+            scanTitle?.text = "Looking through media"; scanSub?.text = if (scanTotal == 0) scanNote else "${n(scanDone)} of ${n(scanTotal)}" + eta(); scanAction?.text = "Pause"
             scanView?.setProgress(if (scanTotal == 0) 0f else scanDone / scanTotal.toFloat())
         } else {
             scanTitle?.text = if (cnt == 0) "Let's take a look" else "All set. Go find yourself"
             scanSub?.text = if (cnt == 0) "One scan, then searching is instant" else mediaSummary(cnt, faces, store?.videoCount() ?: 0)
-            scanAction?.text = if (cnt == 0) "Start scan" else "Check for new photos"
+            scanAction?.text = if (cnt == 0) "Start scan" else "Scan for new media"
             scanView?.setProgress(if (cnt == 0) 0f else 1f)
         }
         scanView?.idle = !scanning
@@ -1254,6 +1379,7 @@ class MainActivity : Activity() {
                 var lastUiUpdate = 0L
 
                 for (h in list) {
+                    if (h.id in inaccessibleIds) { skipped++; continue }
                     try {
                         val isVideo = PhotoLogic.isVideoFile(h.name, h.id, metaSnap[h.id]?.mediaType)
                         val relPath = PhotoLogic.exportRelativePath(isVideo)
@@ -1451,7 +1577,7 @@ class MainActivity : Activity() {
         itemMeta = store?.allMeta() ?: emptyMap()
         selectedIds.clear()
         selectionMode = false
-        store?.let { st -> active?.let { refreshDimensions(st, it) } }
+        store?.let { st -> active?.let { refreshDimensions(st, it); probeInaccessibleMedia(st, it) } }
     }
 
     private val triedDimensions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -1674,7 +1800,11 @@ class MainActivity : Activity() {
                         else Drive.decode(Drive.original(h.id, k), true)
                     }.getOrNull()
                 }) { store?.recordActivity(h.id, "export") }.show()
-            }
+            },
+            onPlayVideo = { h ->
+                VideoPlayerDialog(this, h, itemMeta[h.id]).show()
+            },
+            videoDurationOf = { id -> itemMeta[id]?.durationMs }
         )
         val pv = PhotoViewer(this, items, startId, review, cb)
         photoViewer = pv

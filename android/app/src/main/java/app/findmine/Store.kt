@@ -411,4 +411,18 @@ class Store(ctx: Context, folderId: String) :
     @Synchronized fun deletePreset(name: String) {
         writableDatabase.delete("filter_preset", "name=?", arrayOf(name))
     }
+
+    /** Clears locally cached thumbnails, face vectors, and activity logs for privacy when requested by the user. */
+    @Synchronized fun clearCachedMediaData() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("face", null, null)
+            db.delete("file", null, null)
+            db.delete("favorite", null, null)
+            db.delete("collection_item", null, null)
+            db.delete("activity_log", null, null)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 }

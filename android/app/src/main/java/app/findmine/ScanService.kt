@@ -17,7 +17,7 @@ class ScanService : Service() {
         nm.createNotificationChannel(NotificationChannel("scan", "Scanning", NotificationManager.IMPORTANCE_LOW))
         val done = i?.getIntExtra("done", 0) ?: 0; val total = i?.getIntExtra("total", 0) ?: 0
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, "scan").setSmallIcon(R.drawable.ic_find).setContentTitle("Looking through your photos")
+        val n = Notification.Builder(this, "scan").setSmallIcon(R.drawable.ic_find).setContentTitle("Looking through your media")
             .setContentText(if (total > 0) "$done of $total done" else "Getting ready").setProgress(total, done, total == 0)
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(1, n)

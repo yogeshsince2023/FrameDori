@@ -14,6 +14,8 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.7.0 | 10 | Lossless video trim/mute/rotate copy editor (`MediaExtractor` + `MediaMuxer`) | 20,926,728 | `D4398EE40BBDCAEC0D8DCF0F0870B5484DEC10DF312493C72233BA59626A4FC4` |
 | 0.8.0 | 11 | Allowlisted desktop/AI command & preset JSON contract (`CommandContract`) | 20,926,728 | `FEC9AF8D88A4FEDF2FFFC5CD6F0C3729143FADA33A65B74054A1071504078CB0` |
 | 0.8.1 | 12 | Critical stability fixes: main-thread save/toast, video permissions & pruning, streaming video export, keyframe-safe trim + validation, metadata backfill, count labels | 20,933,324 | `B2FCE0ED991843464A47F381B366DD49B8E36F048030F5B3677E0B27AF2C11D6` |
+| 0.8.2 | 13 | Precise video trim (re-encode), audio sync in fast trim, media counters, keep records under limited access | 20,938,320 | commit `2b28444` |
+| 0.8.3 | 14 | B-frame-safe fast trim timestamps, live video editor UI + timeline + Play selected + full cancel, hide inaccessible media under restricted access + Clear cache, compact scan card, mixed photo/video swipe, complete presets | 20,949,512 | `C84E5EC2CE35F11C699611898A3F3212BD3D0F73D60F8CF2202CA4C1B5014DB2` |
 
 ## Build & Verify
 
