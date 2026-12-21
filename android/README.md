@@ -13,6 +13,7 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.6.0 | 9 | Non-destructive copy-only photo editor (`PhotoEditorDialog`, undo/redo) | 20,919,592 | `E50127415A2B9DC014FC19AD96FFA2EC82CC5293CCFCAFC5ED773275C05F57F7` |
 | 0.7.0 | 10 | Lossless video trim/mute/rotate copy editor (`MediaExtractor` + `MediaMuxer`) | 20,926,728 | `D4398EE40BBDCAEC0D8DCF0F0870B5484DEC10DF312493C72233BA59626A4FC4` |
 | 0.8.0 | 11 | Allowlisted desktop/AI command & preset JSON contract (`CommandContract`) | 20,926,728 | `FEC9AF8D88A4FEDF2FFFC5CD6F0C3729143FADA33A65B74054A1071504078CB0` |
+| 0.8.1 | 12 | Critical stability fixes: main-thread save/toast, video permissions & pruning, streaming video export, keyframe-safe trim + validation, metadata backfill, count labels | 20,933,324 | `B2FCE0ED991843464A47F381B366DD49B8E36F048030F5B3677E0B27AF2C11D6` |
 
 ## Build & Verify
 

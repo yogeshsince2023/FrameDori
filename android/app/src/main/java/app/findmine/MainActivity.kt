@@ -36,7 +36,37 @@ class MainActivity : Activity() {
     private val num = NumberFormat.getInstance()
     private fun n(v: Int) = num.format(v)
     private fun key() = BuildConfig.DRIVE_KEY.ifBlank { prefs.getString("key", "") ?: "" }
-    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+    private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
+    @Volatile private var savingBatch = false
+
+    private fun hasImagePermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+                (Build.VERSION.SDK_INT >= 34 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun hasVideoPermission(): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
+                (Build.VERSION.SDK_INT >= 34 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requestVideoPermission() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val req = if (Build.VERSION.SDK_INT >= 34) {
+                arrayOf(Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            } else {
+                arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+            requestPermissions(req, 9)
+        } else {
+            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 9)
+        }
+    }
 
     private lateinit var body: FrameLayout
     private lateinit var navIcons: List<ImageView>
@@ -351,13 +381,22 @@ class MainActivity : Activity() {
         if (pruned.size != selectedIds.size) { selectedIds.clear(); selectedIds.addAll(pruned) }
         if (selectedIds.isEmpty()) selectionMode = false
 
-        if (photos.isNotEmpty()) {
+        if (photos.isNotEmpty() || src.isLocal) {
             head.addView(mediaTypeBar(), lp(10))
-            head.addView(libraryToolbar(), lp(10))
-            if (selectionMode) head.addView(selectionBar(view), lp(10))
-            head.addView(filterBar { showTab(Tab.LIBRARY) }, lp(12, 0))
-            libCountView = label(libraryCountText(view.size, photos.size), 13f, C.muted).apply { setPadding(dp(20), dp(14), 0, dp(8)) }
-            head.addView(libCountView)
+            if (src.isLocal && !hasVideoPermission() && videoState.mediaType != MediaTypeFilter.PHOTOS) {
+                head.addView(card(
+                    label("Video access is off", 15f, C.text, true),
+                    label("Allow video access to find and filter videos on this phone. Photos still work without it.", 13f, C.text2),
+                    button("Enable video access", "folder", Look.PRIMARY) { requestVideoPermission() }
+                ), lp(10))
+            }
+            if (photos.isNotEmpty()) {
+                head.addView(libraryToolbar(), lp(10))
+                if (selectionMode) head.addView(selectionBar(view), lp(10))
+                head.addView(filterBar { showTab(Tab.LIBRARY) }, lp(12, 0))
+                libCountView = label(libraryCountText(view.size, photos.size), 13f, C.muted).apply { setPadding(dp(20), dp(14), 0, dp(8)) }
+                head.addView(libCountView)
+            }
         }
         lateinit var a: GridRows<Hit>
         a = GridRows(view, gridCols, ::selectablePhotoCell) { v, h, i ->
@@ -477,7 +516,11 @@ class MainActivity : Activity() {
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0)
             val chosen = visible.filter { it.id in selectedIds }
-            addView(button("Save", "download", Look.PRIMARY) { saveAll(chosen) { toast(it) }; selectedIds.clear(); selectionMode = false; showTab(Tab.LIBRARY) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+            addView(button("Save", "download", Look.PRIMARY) {
+                if (savingBatch) { toast("An export is already running"); return@button }
+                saveAll(chosen) { msg -> toast(msg) }
+                selectedIds.clear(); selectionMode = false; showTab(Tab.LIBRARY)
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
             addView(button("Share", "share", Look.QUIET) { shareBatch(chosen) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
             addView(button("+ List", "plus", Look.OUTLINE) { addToCollectionDialog(chosen.map { it.id }) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
@@ -485,18 +528,22 @@ class MainActivity : Activity() {
 
     private fun shareBatch(list: List<Hit>) {
         if (list.isEmpty()) return
-        val localUris = ArrayList<Uri>(list.filter { it.id.startsWith("content://") }.map { Uri.parse(it.id) })
+        val localItems = list.filter { it.id.startsWith("content://") }
+        val localUris = ArrayList<Uri>(localItems.map { Uri.parse(it.id) })
         if (localUris.isEmpty()) {
-            toast("Batch share supports local photos directly; open Drive items individually to share.")
+            toast("Batch share supports local media directly; open Drive items individually to share.")
             return
         }
+        val mime = PhotoLogic.shareMimeForBatch(localItems) { h ->
+            PhotoLogic.isVideoFile(h.name, h.id, itemMeta[h.id]?.mediaType)
+        }
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-            type = "image/*"
+            type = mime
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, localUris)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        runCatching { startActivity(Intent.createChooser(intent, "Share ${localUris.size} photos")) }
-            .onFailure { toast("No app available to share these photos") }
+        runCatching { startActivity(Intent.createChooser(intent, "Share ${localUris.size} items")) }
+            .onFailure { toast("No app available to share these items") }
     }
 
     private fun showFiltersSheet() {
@@ -799,7 +846,7 @@ class MainActivity : Activity() {
     }
 
     private fun libraryCountText(shownCount: Int, totalCount: Int): String =
-        if (filter == null) "${n(totalCount)} photos" else "${n(shownCount)} of ${n(totalCount)} photos fit ${filter?.name}"
+        PhotoLogic.mediaCountText(shownCount, totalCount, videoState.mediaType, filter?.name)
 
     private fun emptyState(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(32), dp(24), dp(24))
@@ -1142,50 +1189,146 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /** Copies originals to Pictures/Find My Photos in their own format, skipping any already saved there. */
+    /** Copies originals to Pictures/Find My Photos (photos) or Movies/Find My Photos (videos), streaming safely without filling RAM. */
     private fun saveAll(list: List<Hit>, say: (String) -> Unit = { setStatus(it) }) {
+        if (list.isEmpty()) return
+        if (savingBatch) { toast("An export is already running"); return }
+        savingBatch = true
         val key = key()
+        val metaSnap = HashMap(itemMeta)
+        runOnUiThread { say("Saving ${n(list.size)} item${if (list.size == 1) "" else "s"}…") }
         Thread {
-            var saved = 0; var skipped = 0; var renamed = 0; var failed = 0
-            // What is already in the folder: name, size and where to read it. Same name alone is not "already saved".
-            class Have(val name: String, val size: Long, val uri: Uri)
-            val have = ArrayList<Have>()
-            val media = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            contentResolver.query(media, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE),
-                "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?", arrayOf("Pictures/Find My Photos%"), null)?.use { c ->
-                while (c.moveToNext()) have.add(Have(c.getString(1) ?: "", c.getLong(2), ContentUris.withAppendedId(media, c.getLong(0))))
-            }
-            fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).toList()
-            for (h in list) {
-                try {
-                    val data = if (h.id.startsWith("content://")) contentResolver.openInputStream(Uri.parse(h.id))!!.use { it.readBytes() } else Drive.original(h.id, key)
-                    val stem = h.name.substringBeforeLast('.'); val dot = if ('.' in h.name) "." + h.name.substringAfterLast('.') else ""
-                    val like = Regex(Regex.escape(stem) + """( \(\d+\))?""" + Regex.escape(dot))
-                    val same = have.filter { like.matches(it.name) && it.size == data.size.toLong() }
-                    var digest: List<Byte>? = null
-                    if (same.any { e ->
-                            digest = digest ?: sha(data)
-                            runCatching { sha(contentResolver.openInputStream(e.uri)!!.use { it.readBytes() }) == digest }.getOrDefault(false)
-                        }) { skipped++; continue }
-                    var name = h.name; var k = 1
-                    while (have.any { it.name == name }) { k++; name = "$stem ($k)$dot" }   // a different photo has this name: keep both
-                    val ext = h.name.substringAfterLast('.', "").lowercase()
-                    val mime = when (ext) { "png" -> "image/png"; "webp" -> "image/webp"; "heic", "heif" -> "image/heif"; else -> "image/jpeg" }
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, name); put(MediaStore.Images.Media.MIME_TYPE, mime)
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Find My Photos")
+            try {
+                var saved = 0; var skipped = 0; var renamed = 0; var failed = 0
+                class Have(val name: String, val size: Long, val uri: Uri)
+
+                fun loadHave(mediaUri: Uri, relPath: String): ArrayList<Have> {
+                    val out = ArrayList<Have>()
+                    contentResolver.query(
+                        mediaUri,
+                        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+                        "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                        arrayOf("$relPath%"), null
+                    )?.use { c ->
+                        while (c.moveToNext()) out.add(Have(c.getString(1) ?: "", c.getLong(2), ContentUris.withAppendedId(mediaUri, c.getLong(0))))
                     }
-                    val uri = contentResolver.insert(media, values) ?: throw java.io.IOException("no space")
-                    contentResolver.openOutputStream(uri)!!.use { it.write(data) }
-                    saved++; if (name != h.name) renamed++
-                    store?.recordActivity(h.id, "export")
-                    have.add(Have(name, data.size.toLong(), uri))
-                } catch (e: Exception) { failed++ }
-                say("Saving ${n(saved + skipped + failed)} of ${n(list.size)}")
+                    return out
+                }
+
+                fun streamSha(uri: Uri): List<Byte>? = runCatching {
+                    val md = java.security.MessageDigest.getInstance("SHA-256")
+                    contentResolver.openInputStream(uri)?.use { ins ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = ins.read(buf)
+                            if (r <= 0) break
+                            md.update(buf, 0, r)
+                        }
+                    } ?: return@runCatching null
+                    md.digest().toList()
+                }.getOrNull()
+
+                fun streamSize(uri: Uri): Long? = runCatching {
+                    contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+                    }
+                }.getOrNull()
+
+                val havePhotos = loadHave(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Pictures/Find My Photos")
+                val haveVideos = loadHave(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Movies/Find My Photos")
+                var lastUiUpdate = 0L
+
+                for (h in list) {
+                    try {
+                        val isVideo = PhotoLogic.isVideoFile(h.name, h.id, metaSnap[h.id]?.mediaType)
+                        val relPath = PhotoLogic.exportRelativePath(isVideo)
+                        val targetMedia = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        val have = if (isVideo) haveVideos else havePhotos
+                        val mime = metaSnap[h.id]?.mime?.takeIf { it.isNotBlank() } ?: PhotoLogic.mimeForName(h.name)
+
+                        if (h.id.startsWith("content://")) {
+                            val srcUri = Uri.parse(h.id)
+                            val srcSize = streamSize(srcUri) ?: metaSnap[h.id]?.sizeBytes
+                            val like = PhotoLogic.sameNamePattern(h.name)
+                            val candidates = if (srcSize != null) have.filter { like.matches(it.name) && it.size == srcSize } else emptyList()
+                            var srcDigest: List<Byte>? = null
+                            if (candidates.any { e ->
+                                    srcDigest = srcDigest ?: streamSha(srcUri)
+                                    srcDigest != null && streamSha(e.uri) == srcDigest
+                                }) {
+                                skipped++
+                            } else {
+                                val name = PhotoLogic.nextAvailableName(h.name, have.map { it.name }.toSet())
+                                val values = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                                }
+                                val dstUri = contentResolver.insert(targetMedia, values) ?: throw java.io.IOException("No storage space")
+                                var written = 0L
+                                try {
+                                    contentResolver.openInputStream(srcUri)!!.use { ins ->
+                                        contentResolver.openOutputStream(dstUri)!!.use { out ->
+                                            val buf = ByteArray(64 * 1024)
+                                            while (true) {
+                                                val r = ins.read(buf)
+                                                if (r <= 0) break
+                                                out.write(buf, 0, r)
+                                                written += r
+                                            }
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    runCatching { contentResolver.delete(dstUri, null, null) }
+                                    throw e
+                                }
+                                saved++; if (name != h.name) renamed++
+                                store?.recordActivity(h.id, "export")
+                                have.add(Have(name, written, dstUri))
+                            }
+                        } else {
+                            // Drive original (photos/videos)
+                            val data = Drive.original(h.id, key)
+                            val like = PhotoLogic.sameNamePattern(h.name)
+                            val same = have.filter { like.matches(it.name) && it.size == data.size.toLong() }
+                            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(data).toList()
+                            if (same.any { e -> streamSha(e.uri) == sha }) {
+                                skipped++
+                            } else {
+                                val name = PhotoLogic.nextAvailableName(h.name, have.map { it.name }.toSet())
+                                val values = ContentValues().apply {
+                                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                    put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                                }
+                                val dstUri = contentResolver.insert(targetMedia, values) ?: throw java.io.IOException("No storage space")
+                                try {
+                                    contentResolver.openOutputStream(dstUri)!!.use { it.write(data) }
+                                } catch (e: Exception) {
+                                    runCatching { contentResolver.delete(dstUri, null, null) }
+                                    throw e
+                                }
+                                saved++; if (name != h.name) renamed++
+                                store?.recordActivity(h.id, "export")
+                                have.add(Have(name, data.size.toLong(), dstUri))
+                            }
+                        }
+                    } catch (e: Exception) { failed++ }
+                    val now = System.currentTimeMillis()
+                    if (now - lastUiUpdate > 1500L && saved + skipped + failed < list.size) {
+                        lastUiUpdate = now
+                        val prog = "Saving ${n(saved + skipped + failed)} of ${n(list.size)}"
+                        runOnUiThread { setStatus(prog) }
+                    }
+                }
+                val summary = "Saved ${n(saved)}" +
+                    (if (skipped > 0) ", $skipped already there" else "") +
+                    (if (renamed > 0) ", $renamed renamed" else "") +
+                    (if (failed > 0) ", $failed failed" else "")
+                runOnUiThread { say(summary); body.buzz() }
+            } finally {
+                savingBatch = false
             }
-            say("Saved ${n(saved)} to Pictures/Find My Photos" + (if (skipped > 0) ", $skipped were already there" else "") +
-                (if (renamed > 0) ", $renamed renamed because another photo had the same name" else "") + (if (failed > 0) ", $failed didn't make it" else ""))
-            runOnUiThread { body.buzz() }
         }.start()
     }
 
@@ -1298,21 +1441,42 @@ class MainActivity : Activity() {
 
     private val triedDimensions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** Photos scanned before 0.4.1 got their shape from the thumbnail. Read the real one once, in the background; faces and names stay as they are. */
+    /** Photos scanned before 0.4.1/0.8.1 may miss exact ratio or size/date/folder metadata. Refresh once in the background without touching faces or names. */
     private fun refreshDimensions(st: Store, src: Source) {
         if (!triedDimensions.add(src.id)) return
         Thread {
             try {
                 val todo = st.unrefreshed()
-                if (todo.isEmpty()) return@Thread
                 val found = HashMap<String, Float>()
-                if (src.isLocal) for (id in todo) localRatio(this, id)?.let { found[id] = it }
-                else { val want = todo.toHashSet(); for (f in Drive.list(src.id, key()) {}) if (f.id in want) f.ratio?.let { found[f.id] = it } }
-                st.setRatios(found)
+                if (todo.isNotEmpty()) {
+                    if (src.isLocal) for (id in todo) localRatio(this, id)?.let { found[id] = it }
+                    else { val want = todo.toHashSet(); for (f in Drive.list(src.id, key()) {}) if (f.id in want) f.ratio?.let { found[f.id] = it } }
+                    if (found.isNotEmpty()) st.setRatios(found)
+                }
+
+                // Backfill size, date, dimensions, folder, MIME for existing local media upgraded from v0.4.1.
+                var metaUpdated = 0
+                if (src.isLocal) {
+                    val missing = st.missingMeta()
+                    if (missing.isNotEmpty()) {
+                        val batch = ArrayList<ItemMeta>()
+                        for ((id, nm) in missing) {
+                            val r = found[id]
+                            val m = if (id.contains("/video/")) localVideoMetaAndThumb(this, id, nm)?.first
+                                    else localItemMeta(this, id, nm, r)
+                            if (m != null) batch.add(m)
+                        }
+                        if (batch.isNotEmpty()) {
+                            st.updateMeta(batch)
+                            metaUpdated = batch.size
+                        }
+                    }
+                }
+
                 if (found.size < todo.size) triedDimensions.remove(src.id)   // some were unreadable (offline, moved): try again next time
-                runOnUiThread {
-                    if (store !== st || activeId != src.id) return@runOnUiThread
-                    if (filter != null) {
+                if (found.isNotEmpty() || metaUpdated > 0) {
+                    runOnUiThread {
+                        if (store !== st || activeId != src.id) return@runOnUiThread
                         refreshPhotos()
                         personRefreshCb?.invoke()
                         if (currentTab == Tab.FIND) showTab(Tab.FIND)
@@ -1333,8 +1497,24 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 8); return
         }
         if (src.isLocal) {
-            val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-            if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) { requestPermissions(arrayOf(perm), 7); return }
+            if (!hasImagePermission() && !hasVideoPermission()) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    val req = if (Build.VERSION.SDK_INT >= 34) {
+                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                    } else {
+                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                    }
+                    requestPermissions(req, 7)
+                } else {
+                    requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 7)
+                }
+                return
+            }
+            // Ask once for video permission on upgrade when image permission was already granted earlier.
+            if (Build.VERSION.SDK_INT >= 33 && !hasVideoPermission() && !prefs.getBoolean("asked_video", false)) {
+                prefs.edit().putBoolean("asked_video", true).apply()
+                requestVideoPermission(); return
+            }
         }
         val st = store ?: return
         val key = key()
@@ -1347,15 +1527,21 @@ class MainActivity : Activity() {
             val failed = AtomicInteger()
             try {
                 val files = if (src.isLocal) {
-                    val imgs = localImages(this, includeScreenshots)
-                    val vids = localVideos(this, includeScreenshots)
+                    val canImg = hasImagePermission()
+                    val canVid = hasVideoPermission()
+                    val imgs = if (canImg) localImages(this, includeScreenshots) else emptyList()
+                    val vids = if (canVid) localVideos(this, includeScreenshots) else emptyList()
+                    // Protect existing media records if one permission is denied or revoked.
+                    if (canImg && imgs.isNotEmpty()) st.pruneByType(imgs.map { it.id }.toSet(), "photo")
+                    if (canVid && vids.isNotEmpty()) st.pruneByType(vids.map { it.id }.toSet(), "video")
                     imgs + vids
                 } else {
                     if (src.title == "Drive folder") runCatching { org.json.JSONObject(String(Drive.get("https://www.googleapis.com/drive/v3/files/${src.id}?fields=name&supportsAllDrives=true&key=$key"))).getString("name") }.getOrNull()
                         ?.let { src.title = it; Sources.save(this, sources) }
-                    Drive.list(src.id, key) { c -> scanNote = "Listing folder: ${n(c)} found"; runOnUiThread { paintScan() } }
+                    val listed = Drive.list(src.id, key) { c -> scanNote = "Listing folder: ${n(c)} found"; runOnUiThread { paintScan() } }
+                    if (listed.isNotEmpty()) st.prune(listed.map { it.id }.toSet())
+                    listed
                 }
-                if (files.isNotEmpty()) st.prune(files.map { it.id }.toSet())   // drop photos that were deleted from the source
                 val todo = files.filter { !st.has(it.id) }
                 scanTotal = todo.size; scanNote = ""
                 val pool = Executors.newFixedThreadPool(if (src.isLocal) 2 else 4)   // one shared engine, so extra threads only help downloads
@@ -1422,7 +1608,16 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
         if (code == 8) { active?.let { startScan(it) }; return }
-        if (code == 7) { if (res.firstOrNull() == PackageManager.PERMISSION_GRANTED) active?.let { startScan(it) } else toast("Allow photo access to scan this phone") }
+        if (code == 9) {
+            if (hasVideoPermission()) active?.let { startScan(it) }
+            else toast("Video access is off — photos still work normally")
+            if (currentTab == Tab.LIBRARY) showTab(Tab.LIBRARY)
+            return
+        }
+        if (code == 7) {
+            if (hasImagePermission() || hasVideoPermission()) active?.let { startScan(it) }
+            else toast("Allow photo or video access to scan this phone")
+        }
     }
 
     // ---- viewer --------------------------------------------------------------------------------------------

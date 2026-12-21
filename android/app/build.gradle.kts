@@ -13,8 +13,8 @@ android {
         applicationId = "app.findmine"
         minSdk = 29
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.8.0"
+        versionCode = 12
+        versionName = "0.8.1"
         ndk { abiFilters += listOf("arm64-v8a") }   // phones only; the x86_64 emulator build was 56 MB of the old APK
         buildConfigField("String", "DRIVE_KEY", "\"$driveKey\"")
     }

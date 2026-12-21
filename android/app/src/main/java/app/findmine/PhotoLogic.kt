@@ -106,6 +106,48 @@ object PhotoLogic {
 
     fun counterText(index: Int, total: Int): String =
         if (total <= 0 || index < 0) "0 / 0" else "${index + 1} / $total"
+
+    /** Media-type aware, singular/plural gallery count label (e.g. "1 video of 13 media files"). */
+    fun mediaCountText(
+        shownCount: Int,
+        totalCount: Int,
+        mediaType: MediaTypeFilter,
+        shapeName: String? = null
+    ): String {
+        fun unitFor(count: Int) = when (mediaType) {
+            MediaTypeFilter.PHOTOS -> if (count == 1) "photo" else "photos"
+            MediaTypeFilter.VIDEOS -> if (count == 1) "video" else "videos"
+            MediaTypeFilter.ALL -> if (count == 1) "item" else "items"
+        }
+        val filtered = shapeName != null || shownCount != totalCount
+        return when {
+            !filtered -> "$shownCount ${unitFor(shownCount)}"
+            shapeName != null -> "$shownCount of $totalCount ${unitFor(totalCount)} fit $shapeName"
+            mediaType == MediaTypeFilter.ALL -> "$shownCount of $totalCount ${unitFor(totalCount)}"
+            else -> "$shownCount ${unitFor(shownCount)} of $totalCount media files"
+        }
+    }
+
+    /** Export routing so videos never land in Pictures as `.mp4.jpg`. */
+    fun isVideoFile(name: String, id: String, mediaType: String? = null): Boolean {
+        if (mediaType == "video") return true
+        if (id.contains("/video/")) return true
+        return mimeForName(name).startsWith("video/")
+    }
+
+    fun exportRelativePath(isVideo: Boolean): String =
+        if (isVideo) "Movies/Find My Photos" else "Pictures/Find My Photos"
+
+    fun shareMimeForBatch(items: List<Hit>, isVideoFn: (Hit) -> Boolean): String {
+        if (items.isEmpty()) return "*/*"
+        val anyVideo = items.any(isVideoFn)
+        val anyPhoto = items.any { !isVideoFn(it) }
+        return when {
+            anyVideo && anyPhoto -> "*/*"
+            anyVideo -> "video/*"
+            else -> "image/*"
+        }
+    }
 }
 
 /** Displayable metadata for the viewer Details sheet. Unavailable fields stay null and are omitted. */

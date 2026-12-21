@@ -25,4 +25,13 @@ object VideoEditLogic {
         val tag = if (muted) "trimmed_muted" else "trimmed"
         return "${stem}_${tag}.mp4"
     }
+
+    /**
+     * Normalizes sample PTS relative to the actual first written sync keyframe timestamp,
+     * keeping timestamps strictly non-negative and monotonically increasing per track.
+     */
+    fun normalizePtsUs(sampleTimeUs: Long, basePtsUs: Long, lastPtsUs: Long?): Long {
+        val rel = (sampleTimeUs - basePtsUs).coerceAtLeast(0L)
+        return if (lastPtsUs != null && rel <= lastPtsUs) lastPtsUs + 1L else rel
+    }
 }

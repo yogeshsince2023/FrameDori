@@ -158,6 +158,40 @@ class Store(ctx: Context, folderId: String) :
         return gone.size
     }
 
+    /** Forgets only items of the specified media_type ('photo' or 'video') missing from `keep`. Protects media when one permission is denied. */
+    @Synchronized fun pruneByType(keep: Set<String>, mediaType: String): Int {
+        val db = writableDatabase
+        val gone = db.rawQuery(
+            "SELECT id FROM file WHERE COALESCE(media_type,'photo')=?",
+            arrayOf(mediaType)
+        ).use { c ->
+            val l = ArrayList<String>()
+            while (c.moveToNext()) if (c.getString(0) !in keep) l.add(c.getString(0))
+            l
+        }
+        if (gone.isEmpty()) return 0
+        db.beginTransaction()
+        try {
+            for (id in gone) {
+                db.delete("file", "id=?", arrayOf(id))
+                db.delete("face", "file=?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return gone.size
+    }
+
+    /** Local items missing size, date, dimensions, folder, or MIME (for seamless upgrade backfill). */
+    @Synchronized fun missingMeta(): List<Pair<String, String>> =
+        readableDatabase.rawQuery(
+            "SELECT id,name FROM file WHERE id LIKE 'content://%' AND (size_bytes IS NULL OR date_ms IS NULL OR width IS NULL OR height IS NULL OR folder IS NULL OR mime IS NULL)",
+            null
+        ).use { c ->
+            val l = ArrayList<Pair<String, String>>()
+            while (c.moveToNext()) l.add(c.getString(0) to (c.getString(1) ?: ""))
+            l
+        }
+
     /** The face in this photo that looks most like the reference faces (used by "This is me"). */
     @Synchronized fun faceFor(file: String, refs: List<FloatArray>): FloatArray? =
         readableDatabase.rawQuery("SELECT feature FROM face WHERE file=?", arrayOf(file)).use { c ->
