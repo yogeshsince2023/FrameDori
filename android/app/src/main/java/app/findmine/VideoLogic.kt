@@ -39,6 +39,16 @@ data class VideoFilterState(
         if (minFps != null) c++
         return c
     }
+
+    /** Count of video attribute filters shown inside the Filters sheet (excludes mediaType tab). */
+    fun sheetActiveCount(): Int {
+        var c = 0
+        if (duration != DurationPreset.ANY) c++
+        if (resolution != ResolutionPreset.ANY) c++
+        if (audio != AudioFilter.ANY) c++
+        if (minFps != null) c++
+        return c
+    }
 }
 
 object VideoLogic {

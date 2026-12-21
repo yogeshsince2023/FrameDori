@@ -124,7 +124,7 @@ object PhotoLogic {
             !filtered -> "$shownCount ${unitFor(shownCount)}"
             shapeName != null -> "$shownCount of $totalCount ${unitFor(totalCount)} fit $shapeName"
             mediaType == MediaTypeFilter.ALL -> "$shownCount of $totalCount ${unitFor(totalCount)}"
-            else -> "$shownCount ${unitFor(shownCount)} of $totalCount media files"
+            else -> "$shownCount of $totalCount ${unitFor(totalCount)}"
         }
     }
 

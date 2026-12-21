@@ -59,9 +59,9 @@ class PhotoLogicTest {
 
     @Test
     fun mediaCountTextAndVideoExportRoutingRegression() {
-        assertEquals("1 video of 13 media files", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, null))
-        assertEquals("2 videos of 13 media files", PhotoLogic.mediaCountText(2, 13, MediaTypeFilter.VIDEOS, null))
-        assertEquals("12 photos of 13 media files", PhotoLogic.mediaCountText(12, 13, MediaTypeFilter.PHOTOS, null))
+        assertEquals("1 of 13 videos", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, null))
+        assertEquals("2 of 13 videos", PhotoLogic.mediaCountText(2, 13, MediaTypeFilter.VIDEOS, null))
+        assertEquals("12 of 13 photos", PhotoLogic.mediaCountText(12, 13, MediaTypeFilter.PHOTOS, null))
         assertEquals("13 items", PhotoLogic.mediaCountText(13, 13, MediaTypeFilter.ALL, null))
         assertEquals("1 of 13 videos fit 9:16", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, "9:16"))
         assertEquals("2 of 2 videos fit 9:16", PhotoLogic.mediaCountText(2, 2, MediaTypeFilter.VIDEOS, "9:16"))

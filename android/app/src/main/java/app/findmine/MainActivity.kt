@@ -586,7 +586,7 @@ class MainActivity : Activity() {
             }
         }
         addView(searchBox, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(8) })
-        val fCount = galleryState.activeCount(filter != null)
+        val fCount = galleryState.activeCount(filter != null) + videoState.sheetActiveCount()
         val filterLabel = if (fCount > 0) "Filters ($fCount)" else "Filters"
         addView(button(filterLabel, "filter", Look.QUIET) { showFiltersSheet() }.apply { minimumHeight = dp(44); setPadding(dp(12), 0, dp(12), 0) })
     }
@@ -721,6 +721,18 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
         }
         col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(audRow) })
+
+        col.addView(label("Video FPS", 13f, C.muted, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val fpsRow = LinearLayout(this)
+        val fpsOptions: List<Pair<String, Float?>> = listOf(
+            "Any FPS" to null, "24+" to 24f, "30+" to 30f, "50+" to 50f, "60+" to 60f, "120" to 120f
+        )
+        fpsOptions.forEach { (lbl, value) ->
+            fpsRow.addView(chip(lbl, videoState.minFps == value) {
+                videoState = videoState.copy(minFps = value); d.dismiss(); showTab(Tab.LIBRARY)
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fpsRow) })
 
         // Screenshot toggle (default OFF)
         val ssRow = LinearLayout(this).apply {
