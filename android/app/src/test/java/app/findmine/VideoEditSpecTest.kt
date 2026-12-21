@@ -21,5 +21,10 @@ class VideoEditSpecTest {
         assertEquals(0L, VideoEditLogic.normalizePtsUs(500_000L, 1_000_000L, null))
         assertEquals(33_333L, VideoEditLogic.normalizePtsUs(1_033_333L, 1_000_000L, 0L))
         assertEquals(33_334L, VideoEditLogic.normalizePtsUs(1_033_333L, 1_000_000L, 33_333L))
+    
+        // Precise trim result must be within tolerance of the requested range.
+        assertTrue(VideoEditLogic.durationMatches(3_000L, 3_400L, 700L))
+        assertFalse(VideoEditLogic.durationMatches(3_000L, 4_000L, 700L))   // review case: asked 3 s, got the whole 4 s
+        assertFalse(VideoEditLogic.durationMatches(2_000L, 3_000L, 700L))   // review case: asked 2 s, got 3 s
     }
 }

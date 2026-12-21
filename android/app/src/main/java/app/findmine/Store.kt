@@ -134,6 +134,9 @@ class Store(ctx: Context, folderId: String) :
         return files to faces
     }
 
+    @Synchronized fun videoCount(): Int =
+        readableDatabase.rawQuery("SELECT count(*) FROM file WHERE media_type='video'", null).use { it.moveToFirst(); it.getInt(0) }
+
     /** Photos whose best face is at least `threshold` close to any reference face, closest first. */
     @Synchronized fun match(refs: List<FloatArray>, threshold: Float): List<Hit> {
         val best = HashMap<String, Float>()

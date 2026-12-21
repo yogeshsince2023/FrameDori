@@ -128,6 +128,13 @@ object PhotoLogic {
         }
     }
 
+    /** Scan card line: "12 photos • 2 videos • 9 faces"; the video part only when there are videos. */
+    fun scanSummary(photos: Int, videos: Int, faces: Int, f: (Int) -> String = Int::toString): String {
+        val p = "${f(photos)} ${if (photos == 1) "photo" else "photos"}"
+        val v = if (videos > 0) " • ${f(videos)} ${if (videos == 1) "video" else "videos"}" else ""
+        return "$p$v • ${f(faces)} ${if (faces == 1) "face" else "faces"}"
+    }
+
     /** Export routing so videos never land in Pictures as `.mp4.jpg`. */
     fun isVideoFile(name: String, id: String, mediaType: String? = null): Boolean {
         if (mediaType == "video") return true

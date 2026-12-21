@@ -64,6 +64,9 @@ class PhotoLogicTest {
         assertEquals("12 photos of 13 media files", PhotoLogic.mediaCountText(12, 13, MediaTypeFilter.PHOTOS, null))
         assertEquals("13 items", PhotoLogic.mediaCountText(13, 13, MediaTypeFilter.ALL, null))
         assertEquals("1 of 13 videos fit 9:16", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, "9:16"))
+        assertEquals("2 of 2 videos fit 9:16", PhotoLogic.mediaCountText(2, 2, MediaTypeFilter.VIDEOS, "9:16"))
+        assertEquals("12 photos • 2 videos • 9 faces", PhotoLogic.scanSummary(12, 2, 9))
+        assertEquals("14 photos • 9 faces", PhotoLogic.scanSummary(14, 0, 9))
 
         // Bug 3A: qa8.mp4 must route to Movies/Find My Photos with video/mp4, never Pictures/.jpg
         assertTrue(PhotoLogic.isVideoFile("qa8.mp4", "content://media/external/video/media/42", null))

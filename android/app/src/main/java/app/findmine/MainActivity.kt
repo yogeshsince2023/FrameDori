@@ -55,6 +55,11 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
         }
 
+    /** Full access, not "selected photos only" (Android 14): only then may a missing item mean it was deleted. */
+    private fun fullAccess(perm: String): Boolean =
+        if (Build.VERSION.SDK_INT >= 33) checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
     private fun requestVideoPermission() {
         if (Build.VERSION.SDK_INT >= 33) {
             val req = if (Build.VERSION.SDK_INT >= 34) {
@@ -394,7 +399,7 @@ class MainActivity : Activity() {
                 head.addView(libraryToolbar(), lp(10))
                 if (selectionMode) head.addView(selectionBar(view), lp(10))
                 head.addView(filterBar { showTab(Tab.LIBRARY) }, lp(12, 0))
-                libCountView = label(libraryCountText(view.size, photos.size), 13f, C.muted).apply { setPadding(dp(20), dp(14), 0, dp(8)) }
+                libCountView = label(libraryCountText(view.size), 13f, C.muted).apply { setPadding(dp(20), dp(14), 0, dp(8)) }
                 head.addView(libCountView)
             }
         }
@@ -845,8 +850,18 @@ class MainActivity : Activity() {
         d.setContentView(list); d.show()
     }
 
-    private fun libraryCountText(shownCount: Int, totalCount: Int): String =
-        PhotoLogic.mediaCountText(shownCount, totalCount, videoState.mediaType, filter?.name)
+    /** The total is the number of items of the chosen media type, so "2 of 2 videos fit 9:16", not "of 14". */
+    private fun libraryCountText(shownCount: Int): String {
+        val total = when (videoState.mediaType) {
+            MediaTypeFilter.ALL -> photos.size
+            MediaTypeFilter.VIDEOS -> photos.count { VideoLogic.isVideo(itemMeta[it.id]) }
+            MediaTypeFilter.PHOTOS -> photos.count { !VideoLogic.isVideo(itemMeta[it.id]) }
+        }
+        return PhotoLogic.mediaCountText(shownCount, total, videoState.mediaType, filter?.name)
+    }
+
+    private fun mediaSummary(photoAndVideoCount: Int, faces: Int, videos: Int): String =
+        PhotoLogic.scanSummary(photoAndVideoCount - videos, videos, faces, ::n)
 
     private fun emptyState(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(32), dp(24), dp(24))
@@ -881,7 +896,7 @@ class MainActivity : Activity() {
             scanView?.setProgress(if (scanTotal == 0) 0f else scanDone / scanTotal.toFloat())
         } else {
             scanTitle?.text = if (cnt == 0) "Let's take a look" else "All set. Go find yourself"
-            scanSub?.text = if (cnt == 0) "One scan, then searching is instant" else "${n(cnt)} photos, ${n(faces)} faces"
+            scanSub?.text = if (cnt == 0) "One scan, then searching is instant" else mediaSummary(cnt, faces, store?.videoCount() ?: 0)
             scanAction?.text = if (cnt == 0) "Start scan" else "Check for new photos"
             scanView?.setProgress(if (cnt == 0) 0f else 1f)
         }
@@ -1350,12 +1365,12 @@ class MainActivity : Activity() {
     }
 
     private fun sourceCard(s: Source, ic: String): View {
-        val st = Store(this, s.id); val (cnt, faces) = st.counts(); st.close()
+        val st = Store(this, s.id); val (cnt, faces) = st.counts(); val videos = st.videoCount(); st.close()
         val isActive = s.id == activeId
         val info = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(label(s.title, 16f, C.text, true))
-            addView(label(if (cnt == 0) "Not scanned yet" else "${n(cnt)} photos, ${n(faces)} faces", 13f, C.text2), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+            addView(label(if (cnt == 0) "Not scanned yet" else mediaSummary(cnt, faces, videos), 13f, C.text2), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(4) })
         }
         val row = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -1531,9 +1546,9 @@ class MainActivity : Activity() {
                     val canVid = hasVideoPermission()
                     val imgs = if (canImg) localImages(this, includeScreenshots) else emptyList()
                     val vids = if (canVid) localVideos(this, includeScreenshots) else emptyList()
-                    // Protect existing media records if one permission is denied or revoked.
-                    if (canImg && imgs.isNotEmpty()) st.pruneByType(imgs.map { it.id }.toSet(), "photo")
-                    if (canVid && vids.isNotEmpty()) st.pruneByType(vids.map { it.id }.toSet(), "video")
+                    // Forget deleted items only with full access: under partial access the rest are hidden, not deleted.
+                    if (fullAccess(Manifest.permission.READ_MEDIA_IMAGES) && imgs.isNotEmpty()) st.pruneByType(imgs.map { it.id }.toSet(), "photo")
+                    if (fullAccess(Manifest.permission.READ_MEDIA_VIDEO) && vids.isNotEmpty()) st.pruneByType(vids.map { it.id }.toSet(), "video")
                     imgs + vids
                 } else {
                     if (src.title == "Drive folder") runCatching { org.json.JSONObject(String(Drive.get("https://www.googleapis.com/drive/v3/files/${src.id}?fields=name&supportsAllDrives=true&key=$key"))).getString("name") }.getOrNull()
@@ -1600,7 +1615,7 @@ class MainActivity : Activity() {
             itemMeta = meta
             val v = libraryItems()
             libAdapter?.let { it.items = v; it.notifyDataSetChanged() }
-            libCountView?.text = libraryCountText(v.size, all.size)
+            libCountView?.text = libraryCountText(v.size)
             if (currentTab == Tab.LIBRARY) photoViewer?.takeIf { it.isShowing() }?.updateItems(v)
         }
     }

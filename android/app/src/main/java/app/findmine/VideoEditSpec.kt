@@ -26,6 +26,9 @@ object VideoEditLogic {
         return "${stem}_${tag}.mp4"
     }
 
+    fun durationMatches(expectedMs: Long, actualMs: Long, toleranceMs: Long): Boolean =
+        kotlin.math.abs(expectedMs - actualMs) <= toleranceMs
+
     /**
      * Normalizes sample PTS relative to the actual first written sync keyframe timestamp,
      * keeping timestamps strictly non-negative and monotonically increasing per track.

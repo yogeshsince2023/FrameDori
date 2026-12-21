@@ -43,6 +43,7 @@ class VideoEditorDialog(
         var endMs = totalMs
         var mute = false
         var rotation = 0
+        var precise = true
 
         val d = Dialog(activity).apply {
             requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -54,7 +55,7 @@ class VideoEditorDialog(
             background = activity.shape(C.surface, 20, C.line)
         }
         box.addView(activity.label("Edit video copy", 20f, C.text, true))
-        box.addView(activity.label("Lossless trim, mute & rotate. Original video is never modified.", 13f, C.text2), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(4) })
+        box.addView(activity.label("Trim, mute & rotate. A new copy is saved; the original video is never modified.", 13f, C.text2), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(4) })
 
         val startLabel = activity.label("Start: 0:00", 13f, C.text, true)
         val endLabel = activity.label("End: ${VideoLogic.formatDuration(totalMs)}", 13f, C.text, true)
@@ -95,6 +96,15 @@ class VideoEditorDialog(
         }
         box.addView(muteRow)
 
+        val preciseRow = LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, activity.dp(6), 0, activity.dp(6))
+            addView(activity.label("Precise trim (exact start and end, re-encodes)", 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(Switch(context).apply { isChecked = true; setOnCheckedChangeListener { _, checked -> precise = checked } })
+        }
+        box.addView(preciseRow)
+        box.addView(activity.label("Off = fast, lossless, but it starts at the keyframe before your start point, so the copy can run longer.", 12f, C.muted))
+
         val rotBtn = activity.button("Rotation hint: 0°", null, Look.QUIET) {}
         val rotText = rotBtn.getChildAt(rotBtn.childCount - 1) as TextView
         rotBtn.setOnClickListener { rotation = (rotation + 90) % 360; rotText.text = "Rotation hint: $rotation°" }
@@ -111,7 +121,7 @@ class VideoEditorDialog(
             spinner.visibility = android.view.View.VISIBLE
             statusLabel.text = "Exporting…"
             Thread {
-                val res = exportLossless(spec)
+                val res = exportCopy(spec, precise) { pct -> activity.runOnUiThread { statusLabel.text = "Exporting… $pct%" } }
                 activity.runOnUiThread {
                     spinner.visibility = android.view.View.GONE
                     statusLabel.text = res
@@ -127,87 +137,22 @@ class VideoEditorDialog(
         d.window?.setLayout((activity.resources.displayMetrics.widthPixels * 0.92f).toInt(), WRAP_CONTENT)
     }
 
-    private fun exportLossless(spec: VideoEditSpec): String {
+    private fun exportCopy(spec: VideoEditSpec, precise: Boolean, onProgress: (Int) -> Unit): String {
         val tempOut = File(activity.cacheDir, "tmp_edit_${System.currentTimeMillis()}.mp4")
-        val extractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
         try {
-            extractor.setDataSource(activity, Uri.parse(hit.id), null)
-            muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-
-            val r = MediaMetadataRetriever()
+            val uri = Uri.parse(hit.id)
             val baseRot = runCatching {
-                r.setDataSource(activity, Uri.parse(hit.id))
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val r = MediaMetadataRetriever()
+                try { r.setDataSource(activity, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0 } finally { r.release() }
             }.getOrDefault(0)
-            runCatching { r.release() }
-            muxer.setOrientationHint((baseRot + spec.rotationDeg) % 360)
+            val rot = (baseRot + spec.rotationDeg) % 360
+            if (precise) VideoTranscode.trim(activity, uri, spec, rot, tempOut, { cancelFlag.get() }, onProgress)
+            else fastTrim(uri, spec, rot, tempOut)
 
-            val trackMap = HashMap<Int, Int>()
-            var videoSrcTrack = -1
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/")) {
-                    extractor.selectTrack(i)
-                    trackMap[i] = muxer.addTrack(fmt)
-                    if (videoSrcTrack == -1) videoSrcTrack = i
-                } else if (mime.startsWith("audio/") && !spec.muteAudio) {
-                    extractor.selectTrack(i)
-                    trackMap[i] = muxer.addTrack(fmt)
-                }
-            }
-            if (trackMap.isEmpty() || videoSrcTrack == -1) throw IOException("No supported video track found")
-            muxer.start()
-
-            val startUs = spec.startMs * 1000L
-            val endUs = spec.endMs * 1000L
-            // SEEK_TO_PREVIOUS_SYNC guarantees we land on a real decodable keyframe at or before startUs.
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-
-            val buf = ByteBuffer.allocate(2 * 1024 * 1024)
-            val info = MediaCodec.BufferInfo()
-            var basePtsUs: Long? = null
-            var writtenVideoSamples = 0
-            val lastPtsByTrack = HashMap<Int, Long>()
-
-            while (true) {
-                if (cancelFlag.get()) throw InterruptedException("Cancelled")
-                val trackIdx = extractor.sampleTrackIndex
-                if (trackIdx < 0) break
-                val sampleTime = extractor.sampleTime
-                if (sampleTime < 0L) { extractor.advance(); continue }
-                val dstTrack = trackMap[trackIdx]
-                if (dstTrack != null) {
-                    val isVideo = trackIdx == videoSrcTrack
-                    val isSync = (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
-                    // Wait until the first video keyframe before starting so we never write orphan P/B frames.
-                    if (basePtsUs == null) {
-                        if (isVideo && isSync) basePtsUs = sampleTime
-                        else { extractor.advance(); continue }
-                    }
-                    if (sampleTime > endUs && isVideo) break
-                    if (sampleTime <= endUs) {
-                        val sz = extractor.readSampleData(buf, 0)
-                        if (sz < 0) break
-                        val normPts = VideoEditLogic.normalizePtsUs(sampleTime, basePtsUs, lastPtsByTrack[dstTrack])
-                        lastPtsByTrack[dstTrack] = normPts
-                        info.offset = 0
-                        info.size = sz
-                        info.presentationTimeUs = normPts
-                        info.flags = if (isSync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                        muxer.writeSampleData(dstTrack, buf, info)
-                        if (isVideo) writtenVideoSamples++
-                    }
-                }
-                extractor.advance()
-            }
-            muxer.stop()
-            muxer.release()
-            muxer = null
-
-            if (writtenVideoSamples <= 0) throw IOException("No video frames in selected range")
-            validateExportedVideo(tempOut)
+            val gotMs = validateExportedVideo(tempOut)
+            // Precise trim must land within a few frames of the request; fast trim only reports what it got.
+            if (precise && !VideoEditLogic.durationMatches(spec.trimmedDurationMs, gotMs, 700L))
+                throw IOException("Result is ${VideoLogic.formatDuration(gotMs)}, expected ${VideoLogic.formatDuration(spec.trimmedDurationMs)}")
 
             val outName = VideoEditLogic.editedVideoName(hit.name, spec.muteAudio)
             val values = ContentValues().apply {
@@ -215,28 +160,92 @@ class VideoEditorDialog(
                 put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                 put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Find My Photos")
             }
-            val uri = activity.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            val out = activity.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("Not enough storage")
             try {
-                activity.contentResolver.openOutputStream(uri)?.use { out ->
-                    tempOut.inputStream().use { ins -> ins.copyTo(out, 64 * 1024) }
+                activity.contentResolver.openOutputStream(out)?.use { os ->
+                    tempOut.inputStream().use { ins -> ins.copyTo(os, 64 * 1024) }
                 } ?: throw IOException("Write failed")
             } catch (e: Exception) {
-                runCatching { activity.contentResolver.delete(uri, null, null) }
+                runCatching { activity.contentResolver.delete(out, null, null) }
                 throw e
             }
-            return "Saved $outName to Movies/Find My Photos"
+            return "Saved $outName to Movies/Find My Photos (${VideoLogic.formatDuration(gotMs)}${if (precise) "" else ", fast trim"})"
         } catch (e: Exception) {
-            return if (cancelFlag.get()) "Cancelled" else "Export failed: ${e.message ?: "unsupported codec"}"
+            return if (cancelFlag.get()) "Cancelled" else "Export failed: ${e.message ?: "unsupported codec"}" +
+                (if (precise) ". Try turning Precise trim off" else "")
         } finally {
-            runCatching { extractor.release() }
-            runCatching { muxer?.release() }
             tempOut.delete()
         }
     }
 
+    /** Lossless copy of the samples. Starts at the keyframe at or before startMs; audio is cut at that same point so the tracks stay in sync. */
+    private fun fastTrim(uri: Uri, spec: VideoEditSpec, rotation: Int, tempOut: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(activity, uri, null)
+            muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer.setOrientationHint(rotation)
+            val trackMap = HashMap<Int, Int>()
+            var videoSrcTrack = -1
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/") && videoSrcTrack == -1) {
+                    extractor.selectTrack(i); trackMap[i] = muxer.addTrack(fmt); videoSrcTrack = i
+                } else if (mime.startsWith("audio/") && !spec.muteAudio && trackMap.size < 2) {
+                    extractor.selectTrack(i); trackMap[i] = muxer.addTrack(fmt)
+                }
+            }
+            if (videoSrcTrack == -1) throw IOException("No supported video track found")
+            muxer.start()
+
+            val startUs = spec.startMs * 1000L
+            val endUs = spec.endMs * 1000L
+            // Find the keyframe first, then cut every track at it. Seeking all tracks to startUs left audio late.
+            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var keyUs = -1L
+            while (extractor.sampleTrackIndex >= 0) {
+                if (extractor.sampleTrackIndex == videoSrcTrack && extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) { keyUs = extractor.sampleTime; break }
+                extractor.advance()
+            }
+            if (keyUs < 0) throw IOException("No keyframe found")
+            extractor.seekTo(keyUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+
+            val buf = ByteBuffer.allocate(4 * 1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            val last = HashMap<Int, Long>()
+            var video = 0
+            while (true) {
+                if (cancelFlag.get()) throw InterruptedException("Cancelled")
+                val src = extractor.sampleTrackIndex
+                if (src < 0) break
+                val t = extractor.sampleTime
+                val isVideo = src == videoSrcTrack
+                if (t >= endUs) { if (isVideo) break else { extractor.advance(); continue } }
+                if (t >= keyUs) {
+                    val sz = extractor.readSampleData(buf, 0)
+                    if (sz < 0) break
+                    val dst = trackMap[src]!!
+                    val pts = VideoEditLogic.normalizePtsUs(t, keyUs, last[dst])
+                    last[dst] = pts
+                    info.set(0, sz, pts, if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    muxer.writeSampleData(dst, buf, info)
+                    if (isVideo) video++
+                }
+                extractor.advance()
+            }
+            if (video == 0) throw IOException("No video frames in selected range")
+            muxer.stop()
+        } finally {
+            runCatching { extractor.release() }
+            runCatching { muxer?.release() }
+        }
+    }
+
     /** Verifies the trimmed MP4 has positive duration and a decodable video frame before publishing. */
-    private fun validateExportedVideo(file: File) {
+    private fun validateExportedVideo(file: File): Long {
         if (!file.exists() || file.length() <= 1024L) throw IOException("Trimmed file is empty")
         val check = MediaMetadataRetriever()
         try {
@@ -246,6 +255,7 @@ class VideoEditorDialog(
             val frame = check.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
             if (frame == null) throw IOException("Trimmed video has no playable frame")
             frame.recycle()
+            return durMs
         } finally {
             runCatching { check.release() }
         }
