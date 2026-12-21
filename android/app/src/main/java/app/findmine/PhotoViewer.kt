@@ -58,7 +58,8 @@ class ViewerCallbacks(
     val onClosed: (lastViewedId: String?) -> Unit,
     val isFavorite: (String) -> Boolean = { false },
     val onToggleFavorite: (String) -> Boolean = { false },
-    val onViewed: (String) -> Unit = {}
+    val onViewed: (String) -> Unit = {},
+    val onEdit: ((Hit) -> Unit)? = null
 )
 
 /**
@@ -325,6 +326,7 @@ class PhotoViewer(
         val favAct = viewerAction("Favourite", "heart") { toggleFavoriteCurrent() }
         favIcon = favAct.getChildAt(0) as ImageView
         actionRow.addView(favAct, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (cb.onEdit != null) actionRow.addView(viewerAction("Edit", "edit") { currentHit?.let { cb.onEdit.invoke(it) } }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         actionRow.addView(viewerAction("Save", "download") { saveCurrent() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         driveBtn = viewerAction("Drive", "external") { openInDrive() }
         actionRow.addView(driveBtn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))

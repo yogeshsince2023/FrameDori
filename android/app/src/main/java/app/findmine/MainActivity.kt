@@ -1455,7 +1455,16 @@ class MainActivity : Activity() {
             },
             isFavorite = { id -> store?.isFavorite(id) == true },
             onToggleFavorite = { id -> store?.toggleFavorite(id) == true },
-            onViewed = { id -> Thread { store?.recordActivity(id, "view") }.start() }
+            onViewed = { id -> Thread { store?.recordActivity(id, "view") }.start() },
+            onEdit = { h ->
+                val k = key()
+                PhotoEditorDialog(this, h, { maxSide ->
+                    runCatching {
+                        if (h.id.startsWith("content://")) localBitmap(this, h.id, maxSide)
+                        else Drive.decode(Drive.original(h.id, k), true)
+                    }.getOrNull()
+                }) { store?.recordActivity(h.id, "export") }.show()
+            }
         )
         val pv = PhotoViewer(this, items, startId, review, cb)
         photoViewer = pv
