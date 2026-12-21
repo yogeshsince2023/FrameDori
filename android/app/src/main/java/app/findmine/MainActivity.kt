@@ -61,10 +61,19 @@ class MainActivity : Activity() {
     private val STRONG = 0.55f
     private var tab = 0
     private var detail: Dialog? = null
+    private var photoViewer: PhotoViewer? = null
     private var scanStart = 0L
     private var lastNote = 0L
     private var selfieUri: Uri? = null
     private val cache = LruCache<String, Bitmap>(500)
+
+    private val personAvatarId = View.generateViewId()
+    private val personNameId = View.generateViewId()
+    private val personCountId = View.generateViewId()
+    private var statusView: TextView? = null
+    private var libCountView: TextView? = null
+    private var libListView: ListView? = null
+    private var personRefreshCb: (() -> Unit)? = null
 
     @Volatile private var scanning = false
     @Volatile private var cancel = false
@@ -95,6 +104,25 @@ class MainActivity : Activity() {
         openStore()
         showTab(0)
         if (!prefs.getBoolean("onboarded", false)) onboarding(host)
+        state?.getString("viewer_id")?.let { vid ->
+            val vsrc = state.getString("viewer_src")
+            val vids = state.getStringArrayList("viewer_ids") ?: arrayListOf(vid)
+            val vrev = state.getBoolean("viewer_rev", false)
+            if (vsrc == activeId) {
+                val map = (photos + results).associateBy { it.id }
+                val restored = vids.mapNotNull { map[it] }
+                if (restored.any { it.id == vid }) openViewer(restored, vid, vrev)
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        photoViewer?.takeIf { it.isShowing() }?.let { pv ->
+            outState.putString("viewer_src", activeId)
+            outState.putString("viewer_id", pv.currentId)
+            outState.putBoolean("viewer_rev", false)
+        }
     }
 
     private fun navBar(): View {
@@ -121,7 +149,8 @@ class MainActivity : Activity() {
             navIcons[k].setColorFilter(if (on) C.accent else C.muted); navLabels[k].setTextColor(if (on) C.text else C.muted)
             navBars[k].animate().alpha(if (on) 1f else 0f).setDuration(200).start()
         }
-        scanView = null; scanTitle = null; scanSub = null; scanAction = null; libAdapter = null
+        scanView = null; scanTitle = null; scanSub = null; scanAction = null
+        libAdapter = null; libCountView = null; libListView = null; statusView = null
         val v = when (i) { 0 -> libraryScreen(); 1 -> peopleScreen(); 2 -> findScreen(); else -> sourcesScreen() }
         body.removeAllViews(); body.addView(v, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         v.alpha = 0f; v.translationY = dp(12).toFloat()
@@ -129,7 +158,13 @@ class MainActivity : Activity() {
     }
 
     @Deprecated("framework back API")
-    override fun onBackPressed() { if (detail?.isShowing == true) detail?.dismiss() else super.onBackPressed() }
+    override fun onBackPressed() {
+        when {
+            photoViewer?.isShowing() == true -> photoViewer?.dismiss()
+            detail?.isShowing == true -> detail?.dismiss()
+            else -> super.onBackPressed()
+        }
+    }
 
     // ---- building blocks -----------------------------------------------------------------------------------
 
@@ -179,11 +214,27 @@ class MainActivity : Activity() {
     }
 
     private fun photoCell(): View = Square(this)
-    private fun bindPhoto(v: View, h: Hit, index: Int, review: Boolean = false) {
+    private fun bindPhoto(
+        v: View, h: Hit, index: Int,
+        review: Boolean = false,
+        collection: () -> List<Hit> = { listOf(h) },
+        onClosed: (String?) -> Unit = {}
+    ) {
         val s = v as Square
         s.setImageBitmap(thumbOf(h.id)); s.contentDescription = h.name
-        s.setOnClickListener { openViewer(h, review) }; s.pressable()
+        s.setOnClickListener { openViewer(collection(), h.id, review, onClosed) }; s.pressable()
         s.alpha = 0f; s.animate().alpha(1f).setStartDelay(minOf(index % 12, 8) * 12L).setDuration(220).start()
+    }
+
+    private fun revealInList(list: ListView?, items: List<Hit>, cols: Int, targetId: String?) {
+        val lv = list ?: return
+        val id = targetId ?: return
+        val idx = items.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val row = (idx / cols) + lv.headerViewsCount
+        val first = lv.firstVisiblePosition
+        val last = lv.lastVisiblePosition
+        if (row < first || row > last) lv.post { lv.setSelection(row) }
     }
 
     // ---- shape filter --------------------------------------------------------------------------------------
@@ -251,7 +302,7 @@ class MainActivity : Activity() {
     // ---- library -------------------------------------------------------------------------------------------
 
     private fun libraryScreen(): View {
-        val list = listScreen()
+        val list = listScreen().also { libListView = it }
         val head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val src = active
         head.addView(header("Library", src?.title ?: "Find yourself in any photo folder"))
@@ -262,13 +313,22 @@ class MainActivity : Activity() {
         val view = shown(photos)
         if (photos.isNotEmpty()) {
             head.addView(filterBar { showTab(0) }, lp(16, 0))
-            head.addView(label(if (filter == null) "${n(photos.size)} photos" else "${n(view.size)} of ${n(photos.size)} photos fit ${filter?.name}", 13f, C.muted).apply { setPadding(dp(20), dp(16), 0, dp(8)) })
+            libCountView = label(libraryCountText(view.size, photos.size), 13f, C.muted).apply { setPadding(dp(20), dp(16), 0, dp(8)) }
+            head.addView(libCountView)
         }
-        val a = GridRows(view, 3, ::photoCell, ::bindPhoto)
+        lateinit var a: GridRows<Hit>
+        a = GridRows(view, 3, ::photoCell) { v, h, i ->
+            bindPhoto(v, h, i, review = false, collection = { a.items }) { lastId ->
+                revealInList(libListView, a.items, 3, lastId)
+            }
+        }
         libAdapter = a
         list.addHeaderView(head, null, false); list.adapter = a
         return list
     }
+
+    private fun libraryCountText(shownCount: Int, totalCount: Int): String =
+        if (filter == null) "${n(totalCount)} photos" else "${n(shownCount)} of ${n(totalCount)} photos fit ${filter?.name}"
 
     private fun emptyState(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(24), dp(32), dp(24), dp(24))
@@ -354,18 +414,18 @@ class MainActivity : Activity() {
 
     private fun personCell(): View = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(8), 0, dp(8))
-        addView(Square(context).apply { id = 1; setBackgroundColor(C.surface); circle() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(8), 0, dp(8), 0) })
-        addView(label("", 14f, C.text, true).also { it.id = 2 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        addView(label("", 12f, C.muted).also { it.id = 3 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+        addView(Square(context).apply { id = personAvatarId; setBackgroundColor(C.surface); circle() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(8), 0, dp(8), 0) })
+        addView(label("", 14f, C.text, true).also { it.id = personNameId }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        addView(label("", 12f, C.muted).also { it.id = personCountId }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
     }
 
     private fun bindPerson(v: View, p: Person, index: Int) {
-        val img = v.findViewById<Square>(1)
+        val img = v.findViewById<Square>(personAvatarId)
         val bytes = store?.crop(p.coverRow)
         if (bytes != null) img.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) else img.setImageBitmap(p.files.firstOrNull()?.let { thumbOf(it) })
         val title = personTitle(p, index + 1)
-        v.findViewById<TextView>(2).text = title
-        v.findViewById<TextView>(3).text = "${n(p.files.size)} photos"
+        v.findViewById<TextView>(personNameId).text = title
+        v.findViewById<TextView>(personCountId).text = "${n(p.files.size)} photos"
         v.setOnClickListener { openPerson(p, index + 1) }; v.pressable(); v.contentDescription = "$title, ${p.files.size} photos"
         v.alpha = 0f; v.animate().alpha(1f).setStartDelay(minOf(index, 9) * 20L).setDuration(260).start()
     }
@@ -392,12 +452,17 @@ class MainActivity : Activity() {
     }
 
     private fun openPerson(p: Person, number: Int) {
-        val names = photos.associate { it.id to it.name }
-        val hits = p.files.map { Hit(it, names[it] ?: it, 0f) }
+        val nameMap = photos.associate { it.id to it.name }
+        val hits = p.files.map { Hit(it, nameMap[it] ?: it, 0f) }
         val d = fullDialog()
         val list = listScreen()
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(8)) }
-        val grid = GridRows(hits, 3, ::photoCell, ::bindPhoto)
+        lateinit var grid: GridRows<Hit>
+        grid = GridRows(hits, 3, ::photoCell) { v, h, i ->
+            bindPhoto(v, h, i, review = false, collection = { grid.items }) { lastId ->
+                revealInList(list, grid.items, 3, lastId)
+            }
+        }
         val count = label("", 14f, C.text2).apply { setPadding(dp(20), dp(16), 0, dp(8)) }
         val say = label("", 13f, C.text2).apply { setPadding(dp(20), dp(8), dp(20), 0); visibility = View.GONE }
         val save = button("", "download", Look.QUIET) { saveAll(shown(hits)) { t -> runOnUiThread { say.text = t; say.visibility = View.VISIBLE } } }
@@ -408,7 +473,9 @@ class MainActivity : Activity() {
             count.text = if (filter == null) "${n(hits.size)} photos" else "${n(v.size)} of ${n(hits.size)} photos fit ${filter?.name}"
             saveText.text = "Save ${n(v.size)} to my phone"; save.contentDescription = saveText.text; save.visibility = if (v.isEmpty()) View.GONE else View.VISIBLE
             say.visibility = View.GONE
+            photoViewer?.takeIf { it.isShowing() }?.updateItems(v)
         }
+        personRefreshCb = ::refresh
         val back = backRow(personTitle(p, number), d)
         val titleView = back.getChildAt(back.childCount - 1) as TextView
         top.addView(back)
@@ -419,7 +486,11 @@ class MainActivity : Activity() {
                 renameDialog(p, current) { name -> titleView.text = name.ifBlank { "Person $number" }; text = if (name.isBlank()) "Add a name" else "Rename" }
             }
         })
-        d.setOnDismissListener { if (tab == 1) showTab(1) }   // the People grid shows the new name
+        d.setOnDismissListener {
+            personRefreshCb = null
+            if (detail === d) detail = null
+            if (tab == 1) showTab(1)   // the People grid shows the new name
+        }
         top.addView(button("This is me", "check") {
             refs.clear(); refCrops.clear(); refs.add(p.centroid); store?.crop(p.coverRow)?.let { refCrops.add(it) }
             d.dismiss(); showTab(2); runMatch()
@@ -469,30 +540,36 @@ class MainActivity : Activity() {
         head.addView(Segmented(this, listOf("Strict", "Balanced", "Loose"), strict) { strict = it; if (refs.isNotEmpty()) runMatch() }, lp())
         head.addView(label("Only photos shaped like", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
         head.addView(filterBar { showTab(2) })
-        head.addView(label(statusLine(), 14f, C.text2).apply { setPadding(dp(20), dp(20), dp(20), dp(8)); id = 77 })
+        statusView = label(statusLine(), 14f, C.text2).apply { setPadding(dp(20), dp(20), dp(20), dp(8)) }
+        head.addView(statusView)
         val view = shown(results)
         val strong = view.filter { it.score >= STRONG }; val maybe = view.filter { it.score < STRONG }
         if (strong.isNotEmpty()) head.addView(button("Save ${n(strong.size)} to my phone", "download", Look.QUIET) { saveAll(strong) }, lp(0).also { it.bottomMargin = dp(8) })
         if (refs.isEmpty()) head.addView(emptyBlock("Nobody here yet", "Take a quick selfie and I'll search ${active?.title ?: "your photos"} for you.", "Take a selfie", "camera") { takeSelfie() })
         else if (searched && results.isEmpty()) head.addView(emptyBlock("No luck this time", "Try Loose, or add another photo of you from a different angle.", "Choose photos", "photos") { pickPhotos() })
         list.addHeaderView(head, null, false)
-        list.adapter = GridRows(strong, 3, ::photoCell) { v, h, i -> bindPhoto(v, h, i, true) }
+        list.adapter = GridRows(strong, 3, ::photoCell) { v, h, i ->
+            bindPhoto(v, h, i, review = true, collection = { strong }) { lastId ->
+                revealInList(list, strong, 3, lastId)
+            }
+        }
         if (maybe.isNotEmpty()) list.addFooterView(maybeBlock(maybe), null, false)
         return list
     }
 
     /** "Maybe you": weaker matches, shown apart so the strong ones stay clean. Capped at 60. */
     private fun maybeBlock(maybe: List<Hit>): View {
+        val visible = maybe.take(60)
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), 0) }
         box.addView(label("Maybe you, ${n(maybe.size)}", 15f, C.text, true).apply { setPadding(dp(4), 0, 0, 0) })
         box.addView(label("Open one and tell me if it's you. I learn from it.", 13f, C.muted).apply { setPadding(dp(4), dp(2), 0, dp(8)) })
-        maybe.take(60).chunked(3).forEach { rowItems ->
+        visible.chunked(3).forEach { rowItems ->
             val row = LinearLayout(this)
             for (k in 0 until 3) {
                 val h = rowItems.getOrNull(k)
                 val cell = Square(this)
                 row.addView(cell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
-                if (h == null) cell.visibility = View.INVISIBLE else bindPhoto(cell, h, k, true)
+                if (h == null) cell.visibility = View.INVISIBLE else bindPhoto(cell, h, k, review = true, collection = { visible })
             }
             box.addView(row)
         }
@@ -580,7 +657,7 @@ class MainActivity : Activity() {
         return if (long > Drive.SIZE) Bitmap.createScaledBitmap(b, b.width * Drive.SIZE / long, b.height * Drive.SIZE / long, true) else b
     }
 
-    private fun setStatus(t: String) = runOnUiThread { body.findViewById<TextView>(77)?.text = t }
+    private fun setStatus(t: String) = runOnUiThread { statusView?.text = t }
 
     private fun runMatch() {
         if (store == null) openStore()
@@ -758,7 +835,14 @@ class MainActivity : Activity() {
                 else { val want = todo.toHashSet(); for (f in Drive.list(src.id, key()) {}) if (f.id in want) f.ratio?.let { found[f.id] = it } }
                 st.setRatios(found)
                 if (found.size < todo.size) triedDimensions.remove(src.id)   // some were unreadable (offline, moved): try again next time
-                runOnUiThread { if (store === st && filter != null) refreshPhotos() }
+                runOnUiThread {
+                    if (store !== st || activeId != src.id) return@runOnUiThread
+                    if (filter != null) {
+                        refreshPhotos()
+                        personRefreshCb?.invoke()
+                        if (tab == 2) showTab(2)
+                    }
+                }
             } catch (e: Exception) { triedDimensions.remove(src.id) }   // offline or the store was closed
         }.start()
     }
@@ -831,8 +915,16 @@ class MainActivity : Activity() {
     }
 
     private fun refreshPhotos() {
-        val all = store?.all() ?: return
-        runOnUiThread { photos = all; libAdapter?.let { it.items = shown(all); it.notifyDataSetChanged() } }
+        val st = store ?: return
+        val all = st.all()
+        runOnUiThread {
+            if (store !== st) return@runOnUiThread
+            photos = all
+            val v = shown(all)
+            libAdapter?.let { it.items = v; it.notifyDataSetChanged() }
+            libCountView?.text = libraryCountText(v.size, all.size)
+            if (tab == 0) photoViewer?.takeIf { it.isShowing() }?.updateItems(v)
+        }
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
@@ -843,42 +935,98 @@ class MainActivity : Activity() {
 
     // ---- viewer --------------------------------------------------------------------------------------------
 
-    private fun openViewer(h: Hit, review: Boolean = false) {
-        val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val img = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(thumbOf(h.id)) }
-        frame.addView(img, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        val spin = ProgressBar(this).apply { isIndeterminate = true }
-        frame.addView(spin, FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
-        val close = FrameLayout(this).apply { background = shape(0x99000000.toInt(), 22); contentDescription = "Close"; isClickable = true; addView(icon("close", Color.WHITE, 20), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)); setOnClickListener { d.dismiss() } }
-        frame.addView(close, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(40), dp(16), 0) })
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(24)); setBackgroundColor(0x99000000.toInt()) }
-        val info = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        info.addView(label(h.name, 14f, Color.WHITE), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        if (!h.id.startsWith("content://")) info.addView(button("Open in Drive", "external", Look.QUIET) { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://drive.google.com/file/d/${h.id}/view"))) })
-        bar.addView(info)
-        if (review) {
-            val row = LinearLayout(this)
-            row.addView(button("Not me", "close", Look.OUTLINE) {
-                val key = "rej_$activeId"
-                prefs.edit().putStringSet(key, (prefs.getStringSet(key, emptySet()) ?: emptySet()) + h.id).apply()
-                results = results.filter { it.id != h.id }; d.dismiss(); if (tab == 2) showTab(2)
-                toast("Got it. I won't show that one again.")
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-            row.addView(button("This is me", "check") {
+    private fun openViewer(items: List<Hit>, startId: String, review: Boolean = false, onClosed: (String?) -> Unit = {}) {
+        photoViewer?.dismiss()
+        val srcId = activeId
+        val cb = ViewerCallbacks(
+            thumbOf = { id -> thumbOf(id) },
+            sourceTitle = { active?.title ?: "Library" },
+            driveKey = { key() },
+            storeProvider = { store },
+            namedPeople = { names },
+            onReject = { h ->
+                val rk = "rej_$srcId"
+                prefs.edit().putStringSet(rk, (prefs.getStringSet(rk, emptySet()) ?: emptySet()) + h.id).apply()
+                results = results.filter { it.id != h.id }
+            },
+            onConfirm = { h ->
                 store?.faceFor(h.id, refs)?.let { refs.add(it) }
-                d.dismiss(); body.buzz(); toast("Nice, looking for more like it."); runMatch()
-            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
-            bar.addView(row, lp(12, 0))
-        }
-        frame.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-        d.setContentView(frame); d.show()
+                runMatch()
+            },
+            onSaveSingle = { h, cancelFlag, onProgress, onDone ->
+                saveSingle(h, cancelFlag, onProgress, onDone)
+            },
+            onClosed = { lastId ->
+                photoViewer = null
+                if (review && tab == 2) showTab(2)
+                onClosed(lastId)
+            }
+        )
+        val pv = PhotoViewer(this, items, startId, review, cb)
+        photoViewer = pv
+        pv.show()
+    }
+
+    /** Duplicate-safe single original save with cancellation support (reuses SHA-256 + size check). */
+    private fun saveSingle(
+        h: Hit,
+        cancelFlag: java.util.concurrent.atomic.AtomicBoolean,
+        onProgress: (String) -> Unit,
+        onDone: (Boolean, String) -> Unit
+    ) {
         val key = key()
         Thread {
-            val full = runCatching {
-                if (h.id.startsWith("content://")) localBitmap(this, h.id, 2048) else Drive.decode(Drive.original(h.id, key), true)
-            }.getOrNull()
-            runOnUiThread { spin.visibility = View.GONE; if (full != null && d.isShowing) img.setImageBitmap(full) }
+            try {
+                if (!h.id.startsWith("content://")) onProgress("Downloading original…")
+                val data = if (h.id.startsWith("content://")) {
+                    contentResolver.openInputStream(Uri.parse(h.id))!!.use { it.readBytes() }
+                } else {
+                    Drive.original(h.id, key)
+                }
+                if (cancelFlag.get()) { onDone(false, "Cancelled"); return@Thread }
+                onProgress("Checking duplicates…")
+                class Have(val name: String, val size: Long, val uri: Uri)
+                val have = ArrayList<Have>()
+                val media = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                contentResolver.query(
+                    media,
+                    arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE),
+                    "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ?",
+                    arrayOf("Pictures/Find My Photos%"), null
+                )?.use { c ->
+                    while (c.moveToNext()) have.add(Have(c.getString(1) ?: "", c.getLong(2), ContentUris.withAppendedId(media, c.getLong(0))))
+                }
+                fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).toList()
+                val like = PhotoLogic.sameNamePattern(h.name)
+                val same = have.filter { like.matches(it.name) && it.size == data.size.toLong() }
+                var digest: List<Byte>? = null
+                if (same.any { e ->
+                        digest = digest ?: sha(data)
+                        runCatching { sha(contentResolver.openInputStream(e.uri)!!.use { it.readBytes() }) == digest }.getOrDefault(false)
+                    }) {
+                    onDone(true, "Already saved in Pictures/Find My Photos")
+                    return@Thread
+                }
+                val name = PhotoLogic.nextAvailableName(h.name, have.map { it.name }.toSet())
+                val mime = PhotoLogic.mimeForName(h.name)
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Find My Photos")
+                }
+                val uri = contentResolver.insert(media, values) ?: throw java.io.IOException("Not enough storage")
+                try {
+                    contentResolver.openOutputStream(uri)!!.use { it.write(data) }
+                } catch (e: Exception) {
+                    runCatching { contentResolver.delete(uri, null, null) }
+                    throw e
+                }
+                val renamedNote = if (name != h.name) " as $name" else ""
+                onDone(true, "Saved$renamedNote to Pictures/Find My Photos")
+            } catch (e: Exception) {
+                if (cancelFlag.get()) onDone(false, "Cancelled")
+                else onDone(false, e.message ?: "Could not save original")
+            }
         }.start()
     }
 

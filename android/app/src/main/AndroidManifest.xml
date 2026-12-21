@@ -13,6 +13,11 @@
         android:icon="@drawable/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="app.findmine.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

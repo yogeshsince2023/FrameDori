@@ -79,6 +79,15 @@ class Store(ctx: Context, folderId: String) :
         readableDatabase.rawQuery("SELECT id,ratio FROM file WHERE ratio IS NOT NULL", null).use { c ->
             val m = HashMap<String, Float>(c.count * 2); while (c.moveToNext()) m[c.getString(0)] = c.getFloat(1); m }
 
+    @Synchronized fun ratioInfo(id: String): Pair<Float?, Boolean> =
+        readableDatabase.rawQuery("SELECT ratio,exact FROM file WHERE id=?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) (if (c.isNull(0)) null else c.getFloat(0)) to (c.getInt(1) == 1) else null to false
+        }
+
+    @Synchronized fun faceFeatures(file: String): List<FloatArray> =
+        readableDatabase.rawQuery("SELECT feature FROM face WHERE file=?", arrayOf(file)).use { c ->
+            val out = ArrayList<FloatArray>(); while (c.moveToNext()) out.add(unpack(c.getBlob(0))); out }
+
     @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>, ratio: Float, exact: Boolean) {
         val db = writableDatabase
         db.beginTransaction()
