@@ -43,6 +43,11 @@ class PhotoEditorDialog(
     private lateinit var preview: ImageView
     private lateinit var infoLine: TextView
     private var dialog: Dialog? = null
+    private var live: EditState? = null                       // slider value while the finger is down; committed to undo on release
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val renderGen = java.util.concurrent.atomic.AtomicInteger()
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    private var watermarkJob: Runnable? = null
 
     fun show() {
         val d = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -102,70 +107,97 @@ class PhotoEditorDialog(
             setPadding(activity.dp(16), activity.dp(10), activity.dp(16), activity.dp(20))
         }
 
-        // Transform row
-        val transRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         fun toolBtn(lbl: String, tap: () -> Unit) = activity.label(lbl, 12f, C.text, true).apply {
             gravity = Gravity.CENTER; setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10))
             background = activity.shape(C.raised, 10); isClickable = true; setOnClickListener { tap() }
         }
-        transRow.addView(toolBtn("Rotate 90°") { history.push(history.current.copy(rotationDeg = (history.current.rotationDeg + 90) % 360)); renderPreview() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = activity.dp(6) })
-        transRow.addView(toolBtn("Flip H") { history.push(history.current.copy(flipH = !history.current.flipH)); renderPreview() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = activity.dp(6) })
-        transRow.addView(toolBtn("Flip V") { history.push(history.current.copy(flipV = !history.current.flipV)); renderPreview() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = activity.dp(6) })
-        transRow.addView(toolBtn("Reset") { history.reset(); renderPreview() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        fun cell(i: Int) = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (i < 3) rightMargin = activity.dp(6) }
+
+        // Quick transforms are always one tap away; every other tool opens only when asked for.
+        val transRow = LinearLayout(activity)
+        transRow.addView(toolBtn("Rotate 90°") { history.push(history.current.copy(rotationDeg = (history.current.rotationDeg + 90) % 360)); renderPreview() }, cell(0))
+        transRow.addView(toolBtn("Flip H") { history.push(history.current.copy(flipH = !history.current.flipH)); renderPreview() }, cell(1))
+        transRow.addView(toolBtn("Flip V") { history.push(history.current.copy(flipV = !history.current.flipV)); renderPreview() }, cell(2))
+        transRow.addView(toolBtn("Reset") { history.reset(); renderPreview() }, cell(3))
         panel.addView(transRow)
 
-        // Crop presets
-        panel.addView(activity.label("Crop ratio", 12f, C.muted, true).apply { setPadding(0, activity.dp(12), 0, activity.dp(6)) })
-        val cropRow = LinearLayout(activity)
-        CropPreset.entries.forEach { preset ->
-            cropRow.addView(toolBtn(preset.label) {
-                history.push(history.current.copy(crop = preset)); renderPreview()
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = activity.dp(6) })
+        // Each tool panel is built the first time it is opened, and only one is visible at a time.
+        val shown = HashMap<String, View>()
+        val toolHolder = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var openTool: String? = null
+        fun toggleTool(name: String, build: () -> View) {
+            shown.values.forEach { it.visibility = View.GONE }
+            if (openTool == name) { openTool = null; return }
+            val v = shown.getOrPut(name) { build().also { toolHolder.addView(it) } }
+            v.visibility = View.VISIBLE; openTool = name
         }
-        panel.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(cropRow) })
-
-        // Sliders
-        fun slider(title: String, initial: Int, onChange: (Int) -> Unit) {
-            panel.addView(activity.label(title, 12f, C.muted, true).apply { setPadding(0, activity.dp(10), 0, activity.dp(2)) })
-            panel.addView(SeekBar(activity).apply {
+        fun slider(box: LinearLayout, title: String, initial: Int, make: (Int) -> EditState) {
+            box.addView(activity.label(title, 12f, C.muted, true).apply { setPadding(0, activity.dp(10), 0, activity.dp(2)) })
+            box.addView(SeekBar(activity).apply {
                 max = 100; progress = initial
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) { onChange(p); renderPreview() } }
+                    override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) { live = make(p); renderPreview() } }
                     override fun onStartTrackingTouch(s: SeekBar?) {}
-                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) { live?.let { history.push(it) }; live = null }
                 })
             })
         }
-        slider("Brightness", 50) { p -> history.push(history.current.copy(brightness = (p - 50) / 50f * 0.5f)) }
-        slider("Contrast", 50) { p -> history.push(history.current.copy(contrast = 0.5f + p / 100f)) }
-        slider("Saturation", 50) { p -> history.push(history.current.copy(saturation = p / 50f)) }
-        slider("Quality (JPEG/WebP)", 90) { p -> history.push(history.current.copy(quality = p.coerceIn(40, 100))) }
-
-        // Watermark
-        panel.addView(activity.label("Watermark text (optional)", 12f, C.muted, true).apply { setPadding(0, activity.dp(10), 0, activity.dp(4)) })
-        val wm = EditText(activity).apply {
-            hint = "e.g. © FrameDori"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 14f; setSingleLine()
-            setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8))
-            background = activity.shape(C.bg, 10, C.line)
-            addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
-                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: android.text.Editable?) {
-                    history.push(history.current.copy(watermark = s?.toString().orEmpty()))
-                    renderPreview()
+        val toolRow = LinearLayout(activity).apply { setPadding(0, activity.dp(10), 0, 0) }
+        toolRow.addView(toolBtn("Crop") {
+            toggleTool("crop") {
+                val row = LinearLayout(activity)
+                CropPreset.entries.forEach { preset ->
+                    row.addView(toolBtn(preset.label) { history.push(history.current.copy(crop = preset)); renderPreview() },
+                        LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = activity.dp(6) })
                 }
-            })
-        }
-        panel.addView(wm)
+                HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; setPadding(0, activity.dp(8), 0, 0); addView(row) }
+            }
+        }, cell(0))
+        toolRow.addView(toolBtn("Adjust") {
+            toggleTool("adjust") {
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    slider(this, "Brightness", 50) { p -> history.current.copy(brightness = (p - 50) / 50f * 0.5f) }
+                    slider(this, "Contrast", 50) { p -> history.current.copy(contrast = 0.5f + p / 100f) }
+                    slider(this, "Saturation", 50) { p -> history.current.copy(saturation = p / 50f) }
+                    slider(this, "Quality (JPEG/WebP)", 90) { p -> history.current.copy(quality = p.coerceIn(40, 100)) }
+                }
+            }
+        }, cell(1))
+        toolRow.addView(toolBtn("Watermark") {
+            toggleTool("text") {
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(EditText(activity).apply {
+                        hint = "e.g. © FrameDori"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 14f; setSingleLine()
+                        setText(history.current.watermark)
+                        setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(8))
+                        background = activity.shape(C.bg, 10, C.line)
+                        addTextChangedListener(object : android.text.TextWatcher {
+                            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                            override fun afterTextChanged(s: android.text.Editable?) {
+                                watermarkJob?.let { ui.removeCallbacks(it) }
+                                val text = s?.toString().orEmpty()
+                                watermarkJob = Runnable { history.push(history.current.copy(watermark = text)); renderPreview() }.also { ui.postDelayed(it, 300) }
+                            }
+                        })
+                    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(8) })
+                }
+            }
+        }, cell(3))
+        panel.addView(toolRow)
+        panel.addView(toolHolder)
 
         controlsScroll.addView(panel)
-        root.addView(controlsScroll, LinearLayout.LayoutParams(MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.36f).toInt()))
+        root.addView(controlsScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
         d.setContentView(root)
+        d.setOnDismissListener { renderGen.incrementAndGet(); worker.shutdown() }
         d.show()
 
         Thread {
-            val bmp = loadBitmap(1600)
+            val bmp = loadBitmap(1000)
             activity.runOnUiThread {
                 if (bmp == null) { Toast.makeText(activity, "Could not load photo to edit", Toast.LENGTH_SHORT).show(); d.dismiss(); return@runOnUiThread }
                 sourceBitmap = bmp
@@ -174,13 +206,21 @@ class PhotoEditorDialog(
         }.start()
     }
 
+    /** Renders on a worker thread; if the user keeps dragging, older requests are dropped and only the newest result is shown. */
     private fun renderPreview() {
         val src = sourceBitmap ?: return
-        val state = if (showOriginal) EditState() else history.current
-        val out = applyRecipe(src, state)
-        preview.setImageBitmap(out)
-        val est = EditMath.estimateBytes(out.width, out.height, state.format, state.quality)
-        infoLine.text = "${if (showOriginal) "Original" else "Edited"} · ${out.width}×${out.height} · ~${PhotoLogic.formatBytes(est)}"
+        val state = if (showOriginal) EditState() else (live ?: history.current)
+        val gen = renderGen.incrementAndGet()
+        worker.execute {
+            if (gen != renderGen.get()) return@execute
+            val out = applyRecipe(src, state)
+            if (gen != renderGen.get()) return@execute
+            activity.runOnUiThread {
+                if (gen != renderGen.get() || dialog?.isShowing != true) return@runOnUiThread
+                preview.setImageBitmap(out)
+                infoLine.text = "${if (showOriginal) "Original" else "Edited"} · ${out.width}×${out.height} (preview, the saved copy is full size)"
+            }
+        }
     }
 
     private fun applyRecipe(src: Bitmap, st: EditState): Bitmap {

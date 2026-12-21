@@ -139,7 +139,7 @@ class VideoEditorDialog(
                 startMs = (totalMs * p) / 1000L
                 if (startMs >= endMs) startMs = (endMs - 200L).coerceAtLeast(0L)
                 refreshLabels()
-                if (fromUser) runCatching { videoView.seekTo(startMs.toInt()) }
+                if (fromUser) seekThrottled(videoView, startMs)
             }
             override fun onStartTrackingTouch(s: SeekBar?) { playingRange = false; runCatching { videoView.pause() } }
             override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -149,7 +149,7 @@ class VideoEditorDialog(
                 endMs = (totalMs * p) / 1000L
                 if (endMs <= startMs) endMs = (startMs + 200L).coerceAtMost(totalMs)
                 refreshLabels()
-                if (fromUser) runCatching { videoView.seekTo(endMs.toInt()) }
+                if (fromUser) seekThrottled(videoView, endMs)
             }
             override fun onStartTrackingTouch(s: SeekBar?) { playingRange = false; runCatching { videoView.pause() } }
             override fun onStopTrackingTouch(s: SeekBar?) {}
@@ -293,6 +293,13 @@ class VideoEditorDialog(
                 runCatching { r.release() }
             }
         }.start()
+    }
+
+    private var lastSeekAt = 0L
+    /** VideoView seeks are slow; while a slider is dragged, ask for a new frame at most every 120 ms. */
+    private fun seekThrottled(v: VideoView, ms: Long) {
+        val now = System.currentTimeMillis()
+        if (now - lastSeekAt >= 120L) { lastSeekAt = now; runCatching { v.seekTo(ms.toInt()) } }
     }
 
     private fun exportCopy(spec: VideoEditSpec, precise: Boolean, onProgress: (Int) -> Unit): String {
