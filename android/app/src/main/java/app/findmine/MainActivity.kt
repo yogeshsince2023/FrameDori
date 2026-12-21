@@ -1823,6 +1823,10 @@ class MainActivity : Activity() {
                     }.getOrNull()
                 }) { store?.recordActivity(h.id, "export") }.show()
             },
+            onEditVideo = { h ->
+                val dur = itemMeta[h.id]?.durationMs ?: 0L
+                VideoEditorDialog(this, h, dur, itemMeta[h.id]?.sizeBytes).show()
+            },
             onPlayVideo = { h ->
                 VideoPlayerDialog(this, h, itemMeta[h.id]).show()
             },

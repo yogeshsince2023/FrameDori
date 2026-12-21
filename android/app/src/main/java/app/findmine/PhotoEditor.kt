@@ -82,19 +82,24 @@ class PhotoEditorDialog(
         })
         root.addView(top)
 
-        // Preview area
+        // Preview area with loading indicator
+        val previewBox = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
         preview = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             setOnClickListener {
+                if (sourceBitmap == null) return@setOnClickListener
                 showOriginal = !showOriginal
                 renderPreview()
                 Toast.makeText(activity, if (showOriginal) "Original preview" else "Edited preview", Toast.LENGTH_SHORT).show()
             }
         }
-        root.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val loadingSpinner = android.widget.ProgressBar(activity).apply { isIndeterminate = true }
+        previewBox.addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        previewBox.addView(loadingSpinner, FrameLayout.LayoutParams(activity.dp(32), activity.dp(32), Gravity.CENTER))
+        root.addView(previewBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        infoLine = activity.label("Tap preview for Before / After · Original is never changed", 12f, C.muted).apply {
+        infoLine = activity.label("Loading photo…", 12f, C.muted).apply {
             gravity = Gravity.CENTER; setPadding(activity.dp(12), activity.dp(6), activity.dp(12), activity.dp(6))
             setBackgroundColor(C.surface)
         }
@@ -197,9 +202,14 @@ class PhotoEditorDialog(
         d.show()
 
         Thread {
-            val bmp = loadBitmap(1000)
+            val bmp = runCatching { loadBitmap(1000) }.getOrNull()
             activity.runOnUiThread {
-                if (bmp == null) { Toast.makeText(activity, "Could not load photo to edit", Toast.LENGTH_SHORT).show(); d.dismiss(); return@runOnUiThread }
+                loadingSpinner.visibility = View.GONE
+                if (bmp == null) {
+                    Toast.makeText(activity, "Could not load photo to edit (format unsupported or unavailable)", Toast.LENGTH_LONG).show()
+                    d.dismiss()
+                    return@runOnUiThread
+                }
                 sourceBitmap = bmp
                 renderPreview()
             }
