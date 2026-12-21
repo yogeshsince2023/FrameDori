@@ -101,6 +101,9 @@ class VideoPlayerDialog(
         val frameBtn = activity.label("Frame", 13f, Color.WHITE, true).apply {
             setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10)); isClickable = true
         }
+        val editBtn = activity.label("Edit", 13f, Color.WHITE, true).apply {
+            setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10)); isClickable = true
+        }
         val shareBtn = activity.label("Share", 13f, Color.WHITE, true).apply {
             setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10)); isClickable = true
         }
@@ -108,7 +111,7 @@ class VideoPlayerDialog(
             setPadding(activity.dp(10), activity.dp(10), activity.dp(10), activity.dp(10)); isClickable = true
         }
         controls.addView(playBtn); controls.addView(muteBtn); controls.addView(speedBtn)
-        controls.addView(frameBtn); controls.addView(shareBtn); controls.addView(saveBtn)
+        controls.addView(frameBtn); controls.addView(editBtn); controls.addView(shareBtn); controls.addView(saveBtn)
         bottomBar.addView(controls)
         root.addView(bottomBar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
 
@@ -155,6 +158,11 @@ class VideoPlayerDialog(
             speedBtn.text = "${if (s == s.toInt().toFloat()) s.toInt() else s}×"
         }
         frameBtn.setOnClickListener { captureCurrentFrame(vv.currentPosition.toLong()) }
+        editBtn.setOnClickListener {
+            vv.pause(); playBtn.text = "Play"
+            val dur = (vv.duration.takeIf { it > 0 }?.toLong()) ?: meta?.durationMs ?: 0L
+            VideoEditorDialog(activity, hit, dur).show()
+        }
         shareBtn.setOnClickListener {
             val send = Intent(Intent.ACTION_SEND).apply {
                 type = PhotoLogic.mimeForName(hit.name)
