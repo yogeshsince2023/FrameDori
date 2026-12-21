@@ -81,4 +81,28 @@ class PhotoLogicTest {
         assertEquals("image/*", PhotoLogic.shareMimeForBatch(listOf(pic)) { PhotoLogic.isVideoFile(it.name, it.id) })
         assertEquals("*/*", PhotoLogic.shareMimeForBatch(listOf(vid, pic)) { PhotoLogic.isVideoFile(it.name, it.id) })
     }
+
+    @Test
+    fun android14PartialPermissionIsNotTreatedAsFullVideoAccess() {
+        // Exact bug from V2142: READ_MEDIA_VIDEO revoked while USER_SELECTED stays true.
+        val revokedVideo = PhotoLogic.resolveMediaAccess(
+            sdkInt = 34,
+            imagesGranted = true,
+            videoGranted = false,
+            userSelectedGranted = true,
+            legacyStorageGranted = false
+        )
+        assertTrue(revokedVideo.fullImages)
+        assertFalse("revoked video must NOT report full video access", revokedVideo.fullVideos)
+        assertTrue(revokedVideo.partialSelected)
+        assertFalse("must trigger Limited media access card", revokedVideo.hasFullMediaAccess)
+        assertTrue(revokedVideo.isLimited)
+
+        val full = PhotoLogic.resolveMediaAccess(34, imagesGranted = true, videoGranted = true, userSelectedGranted = true, legacyStorageGranted = false)
+        assertTrue(full.hasFullMediaAccess)
+        assertFalse(full.isLimited)
+
+        val legacy = PhotoLogic.resolveMediaAccess(31, imagesGranted = false, videoGranted = false, userSelectedGranted = false, legacyStorageGranted = true)
+        assertTrue(legacy.hasFullMediaAccess)
+    }
 }

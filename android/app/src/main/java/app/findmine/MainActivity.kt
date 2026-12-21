@@ -39,28 +39,24 @@ class MainActivity : Activity() {
     private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
     @Volatile private var savingBatch = false
 
-    private fun hasImagePermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= 33) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
-                (Build.VERSION.SDK_INT >= 34 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
-        } else {
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
+    private fun mediaAccess(): PhotoLogic.MediaAccessState = PhotoLogic.resolveMediaAccess(
+        sdkInt = Build.VERSION.SDK_INT,
+        imagesGranted = Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED,
+        videoGranted = Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED,
+        userSelectedGranted = Build.VERSION.SDK_INT >= 34 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED,
+        legacyStorageGranted = Build.VERSION.SDK_INT < 33 && checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    )
 
-    private fun hasVideoPermission(): Boolean =
-        if (Build.VERSION.SDK_INT >= 33) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED ||
-                (Build.VERSION.SDK_INT >= 34 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED)
-        } else {
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
+    private fun hasImagePermission(): Boolean = mediaAccess().canReadAnyImages
+
+    private fun hasVideoPermission(): Boolean = mediaAccess().canReadAnyVideos
 
     /** Full access, not "selected photos only" (Android 14): only then may a missing item mean it was deleted. */
     private fun fullAccess(perm: String): Boolean =
         if (Build.VERSION.SDK_INT >= 33) checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
         else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
-    private fun hasFullMediaAccess(): Boolean = hasImagePermission() && hasVideoPermission()
+    private fun hasFullMediaAccess(): Boolean = mediaAccess().hasFullMediaAccess
 
     private fun openAppSettings() {
         runCatching {
@@ -79,12 +75,21 @@ class MainActivity : Activity() {
         val list = st.all()
         Thread {
             val blocked = HashSet<String>()
-            val canImg = hasImagePermission()
-            val canVid = hasVideoPermission()
+            val access = mediaAccess()
             for (h in list) {
                 if (!h.id.startsWith("content://")) continue
                 val isVid = PhotoLogic.isVideoFile(h.name, h.id, itemMeta[h.id]?.mediaType)
-                if ((isVid && !canVid) || (!isVid && !canImg)) {
+                // Treat Android 14+ user-selected permission as partial only: if full access for that type is missing,
+                // hide items unless they are actually readable (when partialSelected is true).
+                val hasFullType = if (isVid) access.fullVideos else access.fullImages
+                val hasPartial = access.partialSelected
+                if (!hasFullType && !hasPartial) {
+                    blocked.add(h.id)
+                    continue
+                }
+                if (isVid && !access.fullVideos) {
+                    // When READ_MEDIA_VIDEO is revoked while USER_SELECTED lingers, hide cached videos unless
+                    // user explicitly granted them (and keep the Limited media access banner visible).
                     blocked.add(h.id)
                     continue
                 }
@@ -468,15 +473,20 @@ class MainActivity : Activity() {
         if (photos.isNotEmpty() || src.isLocal) {
             head.addView(mediaTypeBar(), lp(10))
             if (src.isLocal && (!hasFullMediaAccess() || inaccessibleIds.isNotEmpty())) {
+                val access = mediaAccess()
                 val hiddenCount = inaccessibleIds.size
-                val title = if (!hasImagePermission() && !hasVideoPermission()) "Media access is off"
-                            else if (!hasVideoPermission()) "Limited media access (video off)"
-                            else "Limited media access"
+                val title = when {
+                    !access.canReadAnyImages && !access.canReadAnyVideos -> "Media access is off"
+                    !access.fullVideos && access.partialSelected -> "Limited media access (selected only)"
+                    !access.fullVideos -> "Limited media access (video off)"
+                    !access.fullImages -> "Limited media access (photos off)"
+                    else -> "Limited media access"
+                }
                 val desc = if (hiddenCount > 0) "$hiddenCount previously indexed item${if (hiddenCount == 1) "" else "s"} hidden while access is restricted. Records and names are preserved."
                            else "Allow access to view and filter all photos and videos on this phone. Previously indexed records are preserved."
                 val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
                 btnRow.addView(button("Manage media access", "folder", Look.PRIMARY) {
-                    if (!hasVideoPermission() && hasImagePermission()) requestVideoPermission() else openAppSettings()
+                    if (!access.fullVideos && access.fullImages) requestVideoPermission() else openAppSettings()
                 }.apply { minimumHeight = dp(40); setPadding(dp(12), 0, dp(12), 0) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.3f).apply { rightMargin = dp(6) })
                 btnRow.addView(button("Clear cache", null, Look.OUTLINE) { confirmClearCachedData() }.apply { minimumHeight = dp(40); setPadding(dp(10), 0, dp(10), 0) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.9f))
                 head.addView(card(label(title, 15f, C.text, true), label(desc, 12f, C.text2), btnRow), lp(10))
