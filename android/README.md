@@ -1,35 +1,53 @@
-# Find My Photos (Android)
+# Find My Photos (Android / FrameDori Mobile)
 
-Paste a Google Drive folder link, scan it once, then find the photos you are in with a selfie. Same face models as the
-Windows app (YuNet + SFace through OpenCV), all matching on the phone. Photos are not kept: only a 160 px thumbnail and
-a face fingerprint per face are stored, one small database per folder.
+Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device OpenCV face matching (YuNet + SFace INT8), zero mandatory accounts, and copy-only exports. Originals are never modified or overwritten.
 
-## Install on your phone (debug build)
-1. Phone: Settings > About phone > tap "Build number" 7 times > Settings > Developer options > turn on USB debugging.
-2. Connect the phone by USB and accept the prompt on the phone.
-3. On the PC, from the project folder:
-   `E:\Android\Sdk\platform-tools\adb.exe install -r dist\FindMyPhotos-0.3.0.apk`
-   (or copy the .apk to the phone, open it and allow "install unknown apps").
+## Release History (branch `feature/android-gallery-v0.4.2`)
 
-## Drive API key (free)
-1. https://console.cloud.google.com > create a project (any name).
-2. APIs & Services > Library > search "Google Drive API" > Enable.
-3. APIs & Services > Credentials > Create credentials > API key.
-4. Edit the key > API restrictions > Restrict key > tick only "Google Drive API" > Save.
-5. Give it to the app, either way:
-   - first start: paste it into the key box (saved on that phone), or
-   - put it alone on one line in `android/drive.key`, then rebuild (`android\build.cmd`): every install then has it built in.
-6. The Drive folder must be shared as "Anyone with the link" > Viewer. A private folder cannot be read with a key alone.
+| Version | Code | Deliverable | Size (bytes) | SHA-256 |
+|---|---:|---|---:|---|
+| 0.4.1 (baseline) | 5 | Preserved on `main` / `backup/pre-gallery-v0.4.1` | 20,805,596 | baseline |
+| 0.4.2 | 6 | Full photo viewer (`PhotoViewer`, `ZoomImageView`, `ShareProvider`, `PhotoLogic`) | 20,855,236 | `C0A5DF3BE45B3E2049F976518A275072FB33B1CE868C2A689BCDC6216FB90BAA` |
+| 0.4.3 | 7 | Collections, Favourites, multi-select, search, sort & filter presets (DB v6) | 20,892,340 | `CBC45099ACDE109F2F472EFF79DFF6BCD38B68986C1A67125CE872127EEA886E` |
+| 0.5.0 | 8 | Video indexing, All/Photos/Videos filters, duration badges & streaming player | 20,907,132 | `7B14AFF8872AECA3D1BE59CE0763BD6868C062DF18865B783DA48129C1480437` |
+| 0.6.0 | 9 | Non-destructive copy-only photo editor (`PhotoEditorDialog`, undo/redo) | 20,919,592 | `E50127415A2B9DC014FC19AD96FFA2EC82CC5293CCFCAFC5ED773275C05F57F7` |
+| 0.7.0 | 10 | Lossless video trim/mute/rotate copy editor (`MediaExtractor` + `MediaMuxer`) | 20,926,728 | `D4398EE40BBDCAEC0D8DCF0F0870B5484DEC10DF312493C72233BA59626A4FC4` |
+| 0.8.0 | 11 | Allowlisted desktop/AI command & preset JSON contract (`CommandContract`) | 20,926,728 | `FEC9AF8D88A4FEDF2FFFC5CD6F0C3729143FADA33A65B74054A1071504078CB0` |
+| 0.8.1 | 12 | Critical stability fixes: main-thread save/toast, video permissions & pruning, streaming video export, keyframe-safe trim + validation, metadata backfill, count labels | 20,933,324 | `B2FCE0ED991843464A47F381B366DD49B8E36F048030F5B3677E0B27AF2C11D6` |
+| 0.8.2 | 13 | Precise video trim (re-encode), audio sync in fast trim, media counters, keep records under limited access | 20,938,320 | commit `2b28444` |
+| 0.8.3 | 14 | B-frame-safe fast trim timestamps, live video editor UI + timeline + Play selected + full cancel, hide inaccessible media under restricted access + Clear cache, compact scan card, mixed photo/video swipe, complete presets | 20,949,512 | `C84E5EC2CE35F11C699611898A3F3212BD3D0F73D60F8CF2202CA4C1B5014DB2` |
 
-Do not post the key publicly. It is only restricted to the Drive API, so someone else could use up your free quota with it.
+## Build & Verify
 
-## Build
-`android\build.cmd` (needs the Android SDK and Android Studio's JDK; both are already on this PC).
+From `android/` (with `JAVA_HOME` set to JDK 17 and `ANDROID_HOME` set to the Android SDK):
 
-## Known limits (v0.1)
-- Not run on a phone yet. The screen opens in the emulator; face matching and the Drive part are untested.
-- The scan stops if the app is closed (it resumes where it left off). Keep the screen on and stay on Wi-Fi.
-- Photos only. Videos in the folder are skipped.
-- Only "anyone with the link" folders. Google sign-in for private folders is not built.
-- OpenCV's libraries are not 16 KB aligned, so Android 15+ phones show a one-time compatibility notice. It still runs.
-- The APK is a 123 MB debug build, not signed for the Play Store.
+```powershell
+.\gradlew.bat testDebugUnitTest lintDebug assembleRelease --console=plain
+```
+
+All 6 unit test suites (21 tests) cover:
+- `ShapesTest`: 3% tolerance boundaries (`9705×10000` accepted, `10305×10000` rejected for `1:1`; `45:8` cases), decimal custom ratios, invalid zero/Inf/NaN rejection, platform rules.
+- `PhotoLogicTest`: viewer navigation bounds, removal/refresh index resolution, duplicate-safe naming & regex, metadata formatting.
+- `GalleryModelsTest`: combined filtering, sorting, selection pruning/invert, estimated size with unknown counts.
+- `VideoLogicTest`: media type, duration, resolution, audio, FPS filters, unknown metadata semantics, rotation-aware display ratio.
+- `EditRecipeTest`: undo/redo/reset stack, center crop math, filename/byte estimation.
+- `CommandContractTest`: allowlisted verb validation, shell-token rejection, schema versioning, preset JSON encoding.
+
+## Drive API key
+
+Place your restricted Google Drive API key (one line) in `android/drive.key` before building. Never commit `android/drive.key`.
+
+## Device Verification Checklist (pending physical device)
+
+No device was attached via `adb devices` during this build session. Before publishing, verify on a dedicated test device or emulator with disposable media:
+1. Clean install & in-place upgrade from `0.4.1` → `0.8.0` (verify DB v5 → v6 preserves sources, photos, faces, names, rejections).
+2. Photo viewer: swipe left/right in Library, Person details, Find me strong, and Maybe you; verify `X / N` counter, pinch/double-tap zoom, pan, single-tap chrome toggle, swipe-down dismiss, swipe-up/Info details sheet, Share chooser, Save duplicate check, Drive download/cancel/retry, and review buttons bound to displayed ID.
+3. Grid refresh: verify filtered counts and Save labels stay synced after background dimension refresh.
+4. Collections & multi-select: long-press selection, All/Invert/Clear, size summary, Favourite toggle persistence, named collections, and clear recent history.
+5. Video: grant/deny `READ_MEDIA_VIDEO`, verify All/Photos/Videos filters, duration badges, playback controls, frame capture, streaming export, and lossless trim/mute/rotate copy export.
+6. Photo editor: crop, rotate, flip, sliders, watermark, Before/After, undo/redo, save copy (verify original untouched).
+7. Accessibility & rotation: TalkBack labels, ≥ 48 dp touch targets, large text, rotation restore by source+ID.
+
+## Rollback
+
+Revert the isolated feature commits on `feature/android-gallery-v0.4.2` and ship a compatible forward update. Do not downgrade over a DB v6 database without verifying schema compatibility (DB v6 is additive; `0.4.1` only expects v5 columns).

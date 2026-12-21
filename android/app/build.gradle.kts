@@ -13,8 +13,8 @@ android {
         applicationId = "app.findmine"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.1"
+        versionCode = 15
+        versionName = "0.8.4"
         ndk { abiFilters += listOf("arm64-v8a") }   // phones only; the x86_64 emulator build was 56 MB of the old APK
         buildConfigField("String", "DRIVE_KEY", "\"$driveKey\"")
     }
@@ -38,4 +38,5 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 dependencies {
     implementation("org.opencv:opencv:4.13.0")   // same YuNet + SFace code path as the Windows app
+    testImplementation("junit:junit:4.13.2")
 }
