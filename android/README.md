@@ -20,6 +20,7 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.8.5 | 16 | Video FPS filter UI (`Any FPS`, `24+`, `30+`, `50+`, `60+`, `120`), `Filters (N)` badge includes video filters, cleaner `"X of Y videos"` wording | 20,951,648 | `3795B928094EEB4174ACC861A227204C1483001CEA87405CC386EE83956370BC` |
 | 0.8.6 | 17 | Fix Android 14+ partial permission check (`READ_MEDIA_VISUAL_USER_SELECTED` no longer counts as full video access) | 20,952,468 | `B2C4A7037067D278CAA9BD702AD63F639938B23C73A3D97C0AE4411DC2CB486A` |
 | 0.8.7 | 18 | Single Info button in top bar, removed unnecessary overflow menu (`Next`/`Prev`/`Zoom`), Edit routes videos to `VideoEditorDialog`, loading spinner in `PhotoEditorDialog` | 20,951,768 | `CCF267600F49DCE0BACE5FA95B49AF73BB36D4A6C66E951C13BDBA15B8A288E3` |
+| 0.8.8 | 19 | Periodic video face recognition (`Scan videos for faces` in Find me, YuNet+SFace on sampled keyframes, photo+video match counts) | 20,955,544 | `2D47247C349C2FFD3923C197DE2DB959C29A1A2CE03E66A4B0AE7EF0852510C1` |
 
 ## Build & Verify
 

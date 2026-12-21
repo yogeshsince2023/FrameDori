@@ -206,6 +206,11 @@ class MainActivity : Activity() {
     @Volatile private var scanDone = 0
     @Volatile private var scanTotal = 0
     @Volatile private var scanNote = ""
+    @Volatile private var scanningVideoFaces = false
+    @Volatile private var cancelVideoFaces = false
+    @Volatile private var videoFaceDone = 0
+    @Volatile private var videoFaceTotal = 0
+    private var videoFaceStatus: TextView? = null
     private var scanView: ScanView? = null
     private var scanTitle: TextView? = null
     private var scanSub: TextView? = null
@@ -287,7 +292,7 @@ class MainActivity : Activity() {
             navBars[k].animate().alpha(if (on) 1f else 0f).setDuration(200).start()
         }
         scanView = null; scanTitle = null; scanSub = null; scanAction = null
-        libAdapter = null; libCountView = null; libListView = null; statusView = null; selectionSummaryView = null
+        libAdapter = null; libCountView = null; libListView = null; statusView = null; selectionSummaryView = null; videoFaceStatus = null
         val v = when (t) {
             Tab.LIBRARY -> libraryScreen()
             Tab.PEOPLE -> peopleScreen()
@@ -1218,8 +1223,19 @@ class MainActivity : Activity() {
         head.addView(acts, lp(12))
         head.addView(label("How picky should I be?", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
         head.addView(Segmented(this, listOf("Strict", "Balanced", "Loose"), strict) { strict = it; if (refs.isNotEmpty()) runMatch() }, lp())
-        head.addView(label("Only photos shaped like", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
+        head.addView(label("Only photos & videos shaped like", 13f, C.muted).apply { setPadding(dp(20), dp(20), 0, dp(8)) })
         head.addView(filterBar { showTab(2) })
+        val unScannedVideos = if (active?.isLocal == true) store?.videosWithoutFaces().orEmpty() else emptyList()
+        if (scanningVideoFaces || unScannedVideos.isNotEmpty()) {
+            val vTitle = if (scanningVideoFaces) "Scanning videos for faces…" else "Include videos in Find me"
+            val vSub = if (scanningVideoFaces) "${n(videoFaceDone)} of ${n(videoFaceTotal)} videos checked (sampling up to 6 frames each)"
+                       else "${n(unScannedVideos.size)} videos haven't been scanned for faces yet. Samples up to 6 keyframes per video to save battery."
+            val vStatus = label(vSub, 12f, C.text2).also { videoFaceStatus = it }
+            val vBtn = button(if (scanningVideoFaces) "Stop video scan" else "Scan videos for faces", "refresh", Look.QUIET) {
+                if (scanningVideoFaces) cancelVideoFaces = true else startVideoFaceScan()
+            }
+            head.addView(card(label(vTitle, 14f, C.text, true), vStatus, vBtn), lp(14))
+        }
         statusView = label(statusLine(), 14f, C.text2).apply { setPadding(dp(20), dp(20), dp(20), dp(8)) }
         head.addView(statusView)
         val view = shown(results)
@@ -1259,12 +1275,62 @@ class MainActivity : Activity() {
     private fun statusLine() = when {
         active == null -> "Add a Drive link or scan this phone, then come back"
         refs.isEmpty() -> ""
-        results.isEmpty() && searched -> "Nothing in ${n(store?.counts()?.first ?: 0)} photos" + (if (scanning) ". The scan is still going" else "")
+        results.isEmpty() && searched -> "Nothing in ${n(store?.counts()?.first ?: 0)} items" + (if (scanning || scanningVideoFaces) ". The scan is still going" else "")
         results.isEmpty() -> "Looking"
         else -> shown(results).let { v ->
+            val strong = v.filter { it.score >= STRONG }
+            val vidCount = strong.count { PhotoLogic.isVideoFile(it.name, it.id, itemMeta[it.id]?.mediaType) }
+            val picCount = strong.size - vidCount
+            val breakdown = if (vidCount > 0) " (${n(picCount)} photos, ${n(vidCount)} videos)" else ""
             if (v.isEmpty()) "None of your ${n(results.size)} matches fit ${filter?.name}. Try another shape"
-            else "Found you in ${n(v.count { it.score >= STRONG })} photos" + (filter?.let { " that fit ${it.name}" } ?: "") + (if (v.any { it.score < STRONG }) ", plus some maybes" else "")
+            else "Found you in ${n(strong.size)} ${if (vidCount > 0) "items" else "photos"}$breakdown" + (filter?.let { " that fit ${it.name}" } ?: "") + (if (v.any { it.score < STRONG }) ", plus some maybes" else "")
         }
+    }
+
+    private fun startVideoFaceScan() {
+        if (scanningVideoFaces) return
+        val st = store ?: return
+        val src = active ?: return
+        if (!src.isLocal) return
+        val todo = st.videosWithoutFaces()
+        if (todo.isEmpty()) { toast("All videos have already been checked"); return }
+        scanningVideoFaces = true
+        cancelVideoFaces = false
+        videoFaceDone = 0
+        videoFaceTotal = todo.size
+        startForegroundService(Intent(this, ScanService::class.java).putExtra("done", 0).putExtra("total", todo.size))
+        if (currentTab == Tab.FIND) showTab(Tab.FIND)
+        Thread {
+            var facesAdded = 0
+            try {
+                val engine = Engine.get(applicationContext)
+                for ((vidId, _, durMs) in todo) {
+                    if (cancelVideoFaces) break
+                    val faces = localVideoFaces(this, vidId, durMs, engine, maxFrames = 6) { cancelVideoFaces }
+                    if (faces.isNotEmpty()) {
+                        st.replaceFaces(vidId, faces)
+                        facesAdded += faces.size
+                    }
+                    videoFaceDone++
+                    val doneNow = videoFaceDone
+                    if (doneNow % 2 == 0 || doneNow == todo.size) {
+                        startForegroundService(Intent(this, ScanService::class.java).putExtra("done", doneNow).putExtra("total", todo.size))
+                        runOnUiThread {
+                            videoFaceStatus?.text = "${n(doneNow)} of ${n(todo.size)} videos checked ($facesAdded faces found)"
+                        }
+                    }
+                }
+            } finally {
+                scanningVideoFaces = false
+                runOnUiThread {
+                    stopService(Intent(this, ScanService::class.java))
+                    people = null
+                    toast(if (cancelVideoFaces) "Video face scan stopped ($facesAdded faces found)" else "Video scan done: $facesAdded faces found across ${todo.size} videos")
+                    if (currentTab == Tab.FIND) showTab(Tab.FIND)
+                    if (refs.isNotEmpty()) runMatch()
+                }
+            }
+        }.start()
     }
 
     private fun takeSelfie() {

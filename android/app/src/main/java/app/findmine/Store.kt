@@ -112,6 +112,34 @@ class Store(ctx: Context, folderId: String) :
         readableDatabase.rawQuery("SELECT feature FROM face WHERE file=?", arrayOf(file)).use { c ->
             val out = ArrayList<FloatArray>(); while (c.moveToNext()) out.add(unpack(c.getBlob(0))); out }
 
+    /** Replaces detected faces for one existing file without touching its thumbnail or metadata. */
+    @Synchronized fun replaceFaces(fileId: String, faces: List<Face>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("face", "file=?", arrayOf(fileId))
+            for (f in faces) {
+                db.insert("face", null, ContentValues().apply {
+                    put("file", fileId); put("feature", pack(f.feature)); put("size", f.size)
+                    put("front", if (f.front) 1 else 0)
+                    f.crop?.let { put("crop", it) }
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Local video records that currently have zero indexed face rows (for optional periodic face scanning). */
+    @Synchronized fun videosWithoutFaces(): List<Triple<String, String, Long?>> =
+        readableDatabase.rawQuery(
+            "SELECT f.id, f.name, f.duration_ms FROM file f WHERE f.media_type='video' AND f.id LIKE 'content://%' AND NOT EXISTS (SELECT 1 FROM face fa WHERE fa.file=f.id)",
+            null
+        ).use { c ->
+            val l = ArrayList<Triple<String, String, Long?>>()
+            while (c.moveToNext()) l.add(Triple(c.getString(0), c.getString(1) ?: "video", if (c.isNull(2)) null else c.getLong(2)))
+            l
+        }
+
     @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>, ratio: Float, exact: Boolean) {
         val db = writableDatabase
         db.beginTransaction()

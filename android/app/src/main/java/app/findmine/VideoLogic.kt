@@ -100,4 +100,23 @@ object VideoLogic {
         val quarter = (rotationDeg % 180) != 0
         return if (quarter) height.toFloat() / width else width.toFloat() / height
     }
+
+    /**
+     * Picks evenly spaced keyframe timestamps (microseconds) for periodic video face sampling.
+     * Avoids checking every frame to preserve battery and scan speed.
+     */
+    fun sampleTimestampsUs(durationMs: Long?, maxFrames: Int = 6): List<Long> {
+        if (durationMs == null || durationMs <= 0L || maxFrames <= 0) return listOf(0L)
+        if (durationMs < 2_000L) return listOf(0L, durationMs * 500L).distinct()
+        val count = when {
+            durationMs < 10_000L -> minOf(maxFrames, 4)
+            durationMs < 60_000L -> minOf(maxFrames, 6)
+            else -> minOf(maxFrames, 8)
+        }.coerceAtLeast(1)
+        val startMs = 300L.coerceAtMost(durationMs / 4L)
+        val endMs = (durationMs - 300L).coerceAtLeast(startMs)
+        if (count == 1 || endMs <= startMs) return listOf(startMs * 1000L)
+        val step = (endMs - startMs).toDouble() / (count - 1)
+        return (0 until count).map { i -> ((startMs + step * i).toLong()) * 1000L }.distinct()
+    }
 }

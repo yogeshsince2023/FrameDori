@@ -102,6 +102,45 @@ fun localVideoMetaAndThumb(ctx: Context, uri: String, name: String): Pair<ItemMe
     meta to thumb
 }.getOrNull()
 
+/** Samples keyframes from a local video and returns deduplicated faces found using the same YuNet+SFace engine. */
+fun localVideoFaces(
+    ctx: Context,
+    uri: String,
+    durationMs: Long?,
+    engine: Engine,
+    maxFrames: Int = 6,
+    isCancelled: () -> Boolean = { false }
+): List<Face> = runCatching {
+    val timestamps = VideoLogic.sampleTimestampsUs(durationMs, maxFrames)
+    val r = android.media.MediaMetadataRetriever()
+    val kept = ArrayList<Face>()
+    try {
+        r.setDataSource(ctx, Uri.parse(uri))
+        for (tUs in timestamps) {
+            if (isCancelled()) break
+            val raw = r.getFrameAtTime(tUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+            val longSide = maxOf(raw.width, raw.height)
+            val frame = if (longSide > 1280) {
+                Bitmap.createScaledBitmap(raw, raw.width * 1280 / longSide, raw.height * 1280 / longSide, true)
+            } else raw
+            try {
+                for (f in engine.faces(frame)) {
+                    // Keep the clearest face per distinct person in this video.
+                    val dupIdx = kept.indexOfFirst { dot(it.feature, f.feature) >= 0.72f }
+                    if (dupIdx < 0) kept.add(f)
+                    else if (f.size > kept[dupIdx].size) kept[dupIdx] = f
+                }
+            } finally {
+                if (frame !== raw) frame.recycle()
+                raw.recycle()
+            }
+        }
+    } finally {
+        runCatching { r.release() }
+    }
+    kept
+}.getOrDefault(emptyList())
+
 /** Reads lightweight local photo metadata for sorting, filtering, and size estimates. */
 fun localItemMeta(ctx: Context, uri: String, name: String, ratio: Float? = null): ItemMeta? = runCatching {
     val u = Uri.parse(uri)
