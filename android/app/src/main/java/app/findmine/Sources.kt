@@ -44,6 +44,64 @@ fun localImages(ctx: Context, includeScreenshots: Boolean = false): List<DriveFi
     return out
 }
 
+/** Local videos on this phone, newest first. Returns empty list cleanly if video permission is not granted. */
+fun localVideos(ctx: Context, includeScreenshots: Boolean = false): List<DriveFile> = runCatching {
+    val out = ArrayList<DriveFile>()
+    val base = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+    val cols = arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.DISPLAY_NAME, MediaStore.Video.Media.RELATIVE_PATH)
+    ctx.contentResolver.query(base, cols, null, null, "${MediaStore.Video.Media.DATE_ADDED} DESC")?.use { c ->
+        while (c.moveToNext()) {
+            val path = c.getString(2) ?: ""
+            if ("Find My Photos" in path) continue
+            if (!includeScreenshots && "Screenshots" in path) continue
+            out.add(DriveFile(ContentUris.withAppendedId(base, c.getLong(0)).toString(), c.getString(1) ?: "video.mp4", null))
+        }
+    }
+    out
+}.getOrDefault(emptyList())
+
+/** Indexes video metadata & one thumbnail without loading the video into memory. Unknown values remain null. */
+fun localVideoMetaAndThumb(ctx: Context, uri: String, name: String): Pair<ItemMeta, ByteArray?>? = runCatching {
+    val u = Uri.parse(uri)
+    var size: Long? = null; var dateMs: Long? = null; var folder: String? = null; var mime: String? = null
+    ctx.contentResolver.query(
+        u,
+        arrayOf(MediaStore.Video.Media.SIZE, MediaStore.Video.Media.DATE_ADDED, MediaStore.Video.Media.RELATIVE_PATH, MediaStore.Video.Media.MIME_TYPE),
+        null, null, null
+    )?.use { c ->
+        if (c.moveToFirst()) {
+            if (!c.isNull(0)) size = c.getLong(0)
+            if (!c.isNull(1) && c.getLong(1) > 0L) dateMs = c.getLong(1) * 1000L
+            folder = c.getString(2)?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { null }
+            mime = c.getString(3)
+        }
+    }
+    val r = android.media.MediaMetadataRetriever()
+    var w: Int? = null; var h: Int? = null; var rot = 0; var dur: Long? = null; var hasAudio: Boolean? = null; var fps: Float? = null
+    var thumb: ByteArray? = null
+    try {
+        r.setDataSource(ctx, u)
+        w = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+        h = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+        rot = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        dur = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        hasAudio = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)?.let { it.equals("yes", true) }
+        val frameCount = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()
+        if (frameCount != null && dur != null && dur > 0L) fps = (frameCount * 1000f) / dur
+        val bmp = r.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        if (bmp != null) { thumb = smallJpeg(bmp); bmp.recycle() }
+    } finally { r.release() }
+    val ratio = VideoLogic.displayRatio(w, h, rot)
+    val meta = ItemMeta(
+        id = uri, name = name, ratio = ratio, sizeBytes = size, dateMs = dateMs,
+        width = if ((rot % 180) != 0) h else w,
+        height = if ((rot % 180) != 0) w else h,
+        folder = folder, mime = mime ?: PhotoLogic.mimeForName(name),
+        mediaType = "video", durationMs = dur, fps = fps, hasAudio = hasAudio
+    )
+    meta to thumb
+}.getOrNull()
+
 /** Reads lightweight local photo metadata for sorting, filtering, and size estimates. */
 fun localItemMeta(ctx: Context, uri: String, name: String, ratio: Float? = null): ItemMeta? = runCatching {
     val u = Uri.parse(uri)

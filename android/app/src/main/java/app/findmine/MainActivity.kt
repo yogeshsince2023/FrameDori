@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private var photos: List<Hit> = emptyList()
     private var itemMeta: Map<String, ItemMeta> = emptyMap()
     private var galleryState = GalleryFilterState()
+    private var videoState = VideoFilterState()
     private var gridCols = 3
     private var includeScreenshots = false
     private val selectedIds = LinkedHashSet<String>()
@@ -271,11 +272,12 @@ class MainActivity : Activity() {
         return list.filter { r[it.id]?.let(f::fits) == true }
     }
 
-    /** Full Library view: shape filter + search + orientation + format + folder + sort order. */
+    /** Full Library view: media type + video filters + shape filter + search + orientation + format + folder + sort order. */
     private fun libraryItems(): List<Hit> {
         val ratios = store?.ratios() ?: emptyMap()
         val filtered = photos.filter { h ->
-            GalleryLogic.matches(h, itemMeta[h.id], galleryState, filter, ratios[h.id])
+            val m = itemMeta[h.id]
+            VideoLogic.matches(m, videoState) && GalleryLogic.matches(h, m, galleryState, filter, ratios[h.id])
         }
         return GalleryLogic.sort(filtered, itemMeta, galleryState.sort)
     }
@@ -350,7 +352,8 @@ class MainActivity : Activity() {
         if (selectedIds.isEmpty()) selectionMode = false
 
         if (photos.isNotEmpty()) {
-            head.addView(libraryToolbar(), lp(12))
+            head.addView(mediaTypeBar(), lp(10))
+            head.addView(libraryToolbar(), lp(10))
             if (selectionMode) head.addView(selectionBar(view), lp(10))
             head.addView(filterBar { showTab(Tab.LIBRARY) }, lp(12, 0))
             libCountView = label(libraryCountText(view.size, photos.size), 13f, C.muted).apply { setPadding(dp(20), dp(14), 0, dp(8)) }
@@ -367,8 +370,22 @@ class MainActivity : Activity() {
         return list
     }
 
+    private fun mediaTypeBar(): View = Segmented(
+        this,
+        MediaTypeFilter.entries.map { it.label },
+        MediaTypeFilter.entries.indexOf(videoState.mediaType).coerceAtLeast(0)
+    ) { idx ->
+        videoState = videoState.copy(mediaType = MediaTypeFilter.entries[idx])
+        showTab(Tab.LIBRARY)
+    }
+
     private fun selectablePhotoCell(): View = FrameLayout(this).apply {
         addView(Square(context), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        addView(label("", 10f, Color.WHITE, true).apply {
+            background = shape(0xB3000000.toInt(), 6)
+            setPadding(dp(5), dp(2), dp(5), dp(2))
+            visibility = View.GONE
+        }, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(6), dp(6)) })
         addView(FrameLayout(context).apply {
             background = shape(C.accent, 10)
             visibility = View.GONE
@@ -380,11 +397,18 @@ class MainActivity : Activity() {
     private fun bindSelectablePhoto(v: View, h: Hit, index: Int, collection: () -> List<Hit>, onClosed: (String?) -> Unit) {
         val frame = v as FrameLayout
         val img = frame.getChildAt(0) as Square
-        val badge = frame.getChildAt(1)
-        val border = frame.getChildAt(2)
+        val durBadge = frame.getChildAt(1) as TextView
+        val badge = frame.getChildAt(2)
+        val border = frame.getChildAt(3)
+        val meta = itemMeta[h.id]
+        val isVid = VideoLogic.isVideo(meta)
         val picked = selectionMode && h.id in selectedIds
         img.setImageBitmap(thumbOf(h.id))
         img.contentDescription = if (picked) "${h.name}, selected" else h.name
+        if (isVid) {
+            durBadge.text = VideoLogic.formatDuration(meta?.durationMs).ifBlank { "VIDEO" }
+            durBadge.visibility = View.VISIBLE
+        } else durBadge.visibility = View.GONE
         badge.visibility = if (picked) View.VISIBLE else View.GONE
         border.visibility = if (picked) View.VISIBLE else View.GONE
         frame.alpha = if (selectionMode && !picked) 0.72f else 1f
@@ -393,8 +417,10 @@ class MainActivity : Activity() {
                 if (h.id in selectedIds) selectedIds.remove(h.id) else selectedIds.add(h.id)
                 if (selectedIds.isEmpty()) selectionMode = false
                 showTab(Tab.LIBRARY)
+            } else if (isVid) {
+                VideoPlayerDialog(this, h, meta).show()
             } else {
-                openViewer(collection(), h.id, review = false, onClosed = onClosed)
+                openViewer(collection().filter { !VideoLogic.isVideo(itemMeta[it.id]) }, h.id, review = false, onClosed = onClosed)
             }
         }
         frame.setOnLongClickListener {
@@ -531,6 +557,34 @@ class MainActivity : Activity() {
             col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fldRow) })
         }
 
+        // Video filters (duration, resolution, audio)
+        col.addView(label("Video duration", 13f, C.muted, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val durRow = LinearLayout(this)
+        DurationPreset.entries.forEach { dpOpt ->
+            durRow.addView(chip(dpOpt.label, videoState.duration == dpOpt) {
+                videoState = videoState.copy(duration = dpOpt); d.dismiss(); showTab(Tab.LIBRARY)
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(durRow) })
+
+        col.addView(label("Video resolution", 13f, C.muted, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val resRow = LinearLayout(this)
+        ResolutionPreset.entries.forEach { rOpt ->
+            resRow.addView(chip(rOpt.label, videoState.resolution == rOpt) {
+                videoState = videoState.copy(resolution = rOpt); d.dismiss(); showTab(Tab.LIBRARY)
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(resRow) })
+
+        col.addView(label("Video audio", 13f, C.muted, true).apply { setPadding(0, dp(14), 0, dp(6)) })
+        val audRow = LinearLayout(this)
+        AudioFilter.entries.forEach { aOpt ->
+            audRow.addView(chip(aOpt.label, videoState.audio == aOpt) {
+                videoState = videoState.copy(audio = aOpt); d.dismiss(); showTab(Tab.LIBRARY)
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+        }
+        col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(audRow) })
+
         // Screenshot toggle (default OFF)
         val ssRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, dp(6))
@@ -567,7 +621,7 @@ class MainActivity : Activity() {
         box.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.58f).toInt()))
         val btnRow = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
         btnRow.addView(button("Reset", null, Look.OUTLINE) {
-            filter = null; galleryState = GalleryFilterState(); d.dismiss(); showTab(Tab.LIBRARY)
+            filter = null; galleryState = GalleryFilterState(); videoState = VideoFilterState(); d.dismiss(); showTab(Tab.LIBRARY)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         btnRow.addView(button("Save preset", null, Look.PRIMARY) {
             d.dismiss(); savePresetDialog()
@@ -1292,7 +1346,11 @@ class MainActivity : Activity() {
             var problem: String? = null
             val failed = AtomicInteger()
             try {
-                val files = if (src.isLocal) localImages(this, includeScreenshots) else {
+                val files = if (src.isLocal) {
+                    val imgs = localImages(this, includeScreenshots)
+                    val vids = localVideos(this, includeScreenshots)
+                    imgs + vids
+                } else {
                     if (src.title == "Drive folder") runCatching { org.json.JSONObject(String(Drive.get("https://www.googleapis.com/drive/v3/files/${src.id}?fields=name&supportsAllDrives=true&key=$key"))).getString("name") }.getOrNull()
                         ?.let { src.title = it; Sources.save(this, sources) }
                     Drive.list(src.id, key) { c -> scanNote = "Listing folder: ${n(c)} found"; runOnUiThread { paintScan() } }
@@ -1306,14 +1364,24 @@ class MainActivity : Activity() {
                 for (f in todo) pool.execute {
                     if (!cancel) {
                         try {
-                            val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
-                                catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
-                            val thumb = smallJpeg(bmp)
-                            val exact = if (src.isLocal) localRatio(this, f.id) else f.ratio   // the original's shape, not the scaled copy's
-                            st.add(f.id, f.name, thumb, engine.faces(bmp), exact ?: (bmp.width.toFloat() / bmp.height), exact != null)
-                            if (src.isLocal) localItemMeta(this, f.id, f.name, exact)?.let { st.updateMeta(listOf(it)) }
-                            bmp.recycle()
-                            if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
+                            val isLocalVideo = src.isLocal && f.id.contains("/video/")
+                            if (isLocalVideo) {
+                                val res = localVideoMetaAndThumb(this, f.id, f.name)
+                                if (res != null) {
+                                    val (vm, vThumb) = res
+                                    st.add(f.id, f.name, vThumb ?: ByteArray(0), emptyList(), vm.ratio ?: 1f, vm.ratio != null)
+                                    st.updateMeta(listOf(vm))
+                                }
+                            } else {
+                                val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
+                                    catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
+                                val thumb = smallJpeg(bmp)
+                                val exact = if (src.isLocal) localRatio(this, f.id) else f.ratio   // the original's shape, not the scaled copy's
+                                st.add(f.id, f.name, thumb, engine.faces(bmp), exact ?: (bmp.width.toFloat() / bmp.height), exact != null)
+                                if (src.isLocal) localItemMeta(this, f.id, f.name, exact)?.let { st.updateMeta(listOf(it)) }
+                                bmp.recycle()
+                                if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
+                            }
                         } catch (e: Exception) { failed.incrementAndGet(); problem = e.message }
                         val done = synchronized(this@MainActivity) { ++scanDone }
                         if (done % 3 == 0 || done == todo.size) runOnUiThread { paintScan() }
