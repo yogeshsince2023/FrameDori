@@ -741,6 +741,26 @@ class MainActivity : Activity() {
         store?.close()
         store = active?.let { Store(this, it.id) }
         photos = store?.all() ?: emptyList()
+        store?.let { st -> active?.let { refreshDimensions(st, it) } }
+    }
+
+    private val triedDimensions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Photos scanned before 0.4.1 got their shape from the thumbnail. Read the real one once, in the background; faces and names stay as they are. */
+    private fun refreshDimensions(st: Store, src: Source) {
+        if (!triedDimensions.add(src.id)) return
+        Thread {
+            try {
+                val todo = st.unrefreshed()
+                if (todo.isEmpty()) return@Thread
+                val found = HashMap<String, Float>()
+                if (src.isLocal) for (id in todo) localRatio(this, id)?.let { found[id] = it }
+                else { val want = todo.toHashSet(); for (f in Drive.list(src.id, key()) {}) if (f.id in want) f.ratio?.let { found[f.id] = it } }
+                st.setRatios(found)
+                if (found.size < todo.size) triedDimensions.remove(src.id)   // some were unreadable (offline, moved): try again next time
+                runOnUiThread { if (store === st && filter != null) refreshPhotos() }
+            } catch (e: Exception) { triedDimensions.remove(src.id) }   // offline or the store was closed
+        }.start()
     }
 
     // ---- scanning ------------------------------------------------------------------------------------------
@@ -784,8 +804,8 @@ class MainActivity : Activity() {
                             val bmp = try { if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }
                                 catch (e: Exception) { Thread.sleep(1500); if (src.isLocal) localBitmap(this, f.id) else Drive.image(f, key) }   // one retry
                             val thumb = smallJpeg(bmp)
-                            val ratio = (if (src.isLocal) localRatio(this, f.id) else f.ratio) ?: (bmp.width.toFloat() / bmp.height)   // the original's shape, not the scaled copy's
-                            st.add(f.id, f.name, thumb, engine.faces(bmp), ratio)
+                            val exact = if (src.isLocal) localRatio(this, f.id) else f.ratio   // the original's shape, not the scaled copy's
+                            st.add(f.id, f.name, thumb, engine.faces(bmp), exact ?: (bmp.width.toFloat() / bmp.height), exact != null)
                             bmp.recycle()
                             if (scanDone % 4 == 0) { val tb = BitmapFactory.decodeByteArray(thumb, 0, thumb.size); runOnUiThread { scanView?.fly(tb) } }
                         } catch (e: Exception) { failed.incrementAndGet(); problem = e.message }

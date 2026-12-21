@@ -13,6 +13,10 @@ def check_bucket():
     assert library.bucket(2160, 4096, "135:256") == "135:256"     # 6% off 9:16: needs a crop, stays exact
     assert library.bucket(1080, 2400, "9:20") == "9:20"           # tall phone screens are not 9:16
     assert library.bucket(1200, 628, "300:157") == "1.91:1"
+    # boundary, photo / target: 3.05% off square is out, 2.95% off is in (the Android app gives the same)
+    assert library.bucket(10305, 10000, "2061:2000") == "2061:2000" and library.bucket(9705, 10000, "x") == "1:1"
+    assert library.fits_shape(1080, 192, "45:8") and library.fits_shape(1100, 192, "45:8") and not library.fits_shape(1200, 192, "45:8")
+    assert not library.fits_shape(0, 0, "1:1")
 
 def check_dates():
     assert library.capture_date("2024:05:01 10:00:00", 0) == "2024-05-01 10:00:00"

@@ -13,9 +13,10 @@ class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Lo
 
 /** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
 class Store(ctx: Context, folderId: String) :
-    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 4) {
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL)")
+        // exact = 1 when ratio was read from the original photo, 0 when it came from the thumbnail (refreshed in the background)
+        db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL, exact INTEGER DEFAULT 0)")
         db.execSQL("CREATE TABLE face(file TEXT, feature BLOB, size REAL, front INTEGER, crop BLOB)")
         db.execSQL("CREATE INDEX face_file ON face(file)")
         db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
@@ -36,6 +37,20 @@ class Store(ctx: Context, folderId: String) :
             ids.forEachIndexed { i, id -> db.execSQL("UPDATE file SET ratio=? WHERE id=?", arrayOf<Any>(ratios[i], id)) }
         }
         if (o < 4) db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
+        if (o < 5) db.execSQL("ALTER TABLE file ADD COLUMN exact INTEGER DEFAULT 0")
+    }
+
+    /** Photos whose shape still comes from the thumbnail. */
+    @Synchronized fun unrefreshed(): List<String> =
+        readableDatabase.rawQuery("SELECT id FROM file WHERE exact IS NOT 1", null).use { c ->
+            val l = ArrayList<String>(); while (c.moveToNext()) l.add(c.getString(0)); l }
+
+    /** Stores shapes read from the original photos; faces and names are not touched. */
+    @Synchronized fun setRatios(found: Map<String, Float>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { for ((id, r) in found) db.execSQL("UPDATE file SET ratio=?, exact=1 WHERE id=?", arrayOf<Any>(r, id)); db.setTransactionSuccessful() }
+        finally { db.endTransaction() }
     }
 
     /** Names the user gave people, each with the average face it was given for (people are regrouped on every scan, so a name follows the face, not a list position). */
@@ -64,12 +79,12 @@ class Store(ctx: Context, folderId: String) :
         readableDatabase.rawQuery("SELECT id,ratio FROM file WHERE ratio IS NOT NULL", null).use { c ->
             val m = HashMap<String, Float>(c.count * 2); while (c.moveToNext()) m[c.getString(0)] = c.getFloat(1); m }
 
-    @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>, ratio: Float) {
+    @Synchronized fun add(id: String, name: String, thumb: ByteArray, faces: List<Face>, ratio: Float, exact: Boolean) {
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.insertWithOnConflict("file", null, ContentValues().apply {
-                put("id", id); put("name", name); put("thumb", thumb); put("ratio", ratio)
+                put("id", id); put("name", name); put("thumb", thumb); put("ratio", ratio); put("exact", if (exact) 1 else 0)
             }, SQLiteDatabase.CONFLICT_REPLACE)
             db.delete("face", "file=?", arrayOf(id))
             for (f in faces) db.insert("face", null, ContentValues().apply {

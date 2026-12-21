@@ -129,8 +129,15 @@ def connect(folder):
 def bucket(w, h, exact):
     """Nearest standard shape within TOLERANCE, else the exact ratio string."""
     r = w / h
-    name, value = min(STANDARD.items(), key=lambda kv: abs(kv[1] / r - 1))
-    return name if abs(value / r - 1) <= TOLERANCE else exact
+    name, value = min(STANDARD.items(), key=lambda kv: abs(r / kv[1] - 1))
+    return name if abs(r / value - 1) <= TOLERANCE else exact   # photo / target, the same formula as the Android app
+
+def fits_shape(w, h, shape):
+    """True when a w x h picture is within TOLERANCE of a rule shape such as '9:16' or '45:8'."""
+    if not w or not h:
+        return False
+    a, b = shape.split(":")
+    return abs((w / h) / float(Fraction(a) / Fraction(b)) - 1) <= TOLERANCE
 
 def norm_shape(text):
     """A rule shape as typed ('1080:1920', '10:14', '1.91:1') -> the name scans give that ratio ('9:16', '5:7', '1.91:1')."""
@@ -672,8 +679,9 @@ def sort_plan(db, ids, platforms):
     groups, misfits = {}, []
     names = list(platforms)
     for vid in ids:
-        shape = db.execute("SELECT bucket FROM video WHERE id=?", (vid,)).fetchone()[0]
-        fits = [n for n in names if shape in platforms[n]]
+        shape, w, h = db.execute("SELECT bucket,width,height FROM video WHERE id=?", (vid,)).fetchone()
+        # a custom shape such as 45:8 matches anything within TOLERANCE of it, not only the exact ratio
+        fits = [n for n in names if shape in platforms[n] or any(fits_shape(w, h, s) for s in platforms[n])]
         if not fits:
             misfits.append(vid)
             continue
