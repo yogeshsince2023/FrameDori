@@ -208,6 +208,7 @@ def check_shotplan():
     # same hash recipe as the phone app (MomentsTest asserts the same two values)
     assert sp.source_key("x") == "fffffffffd33" and sp.source_key("content://media/external/video/media/42") == "0645f56c08d0"
     assert sp.source_key("मुस्कान") == "0148f5830ed2" and sp.source_key("clips/a.mp4") == "7d122f536cf3"
+    assert sp.source_key("VID_\U0001F600.mp4") == "b0d314a6e999"   # outside the BMP: two UTF-16 units, as on the phone
     assert sp.clean_name("  Street   food \n") == "Street food" and sp.clean_name(" \t ") is None and len(sp.clean_name("x" * 99)) == 40
     assert sp.kind_for("calm") == "mood" and sp.kind_for("MOUNTAINS") == "theme" and sp.kind_for("Manali 2026") == "custom"
     assert sp.csv_cell("=SUM(A1)") == "'=SUM(A1)" and sp.csv_cell("a,b") == '"a,b"' and sp.csv_cell("a\nb") == "a b"

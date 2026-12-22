@@ -193,8 +193,13 @@ class MomentsTest {
         assertNotNull(PlanExport.text(listOf(plan)))
     }
 
-    /** The same four values are asserted in sorter/test_library.py, so a phone plan and a PC plan name a clip the same way. */
+    /**
+     * The same values are asserted in sorter/test_library.py, so both sides hash a given string identically.
+     * (The inputs differ in practice: a phone uses its content URI, the PC a relative path.)
+     * The emoji case is two UTF-16 units, which is what a Python version that walks code points would get wrong.
+     */
     @Test fun sourceKeyMatchesThePythonImplementation() {
+        assertEquals("b0d314a6e999", PlanExport.sourceKey("VID_\uD83D\uDE00.mp4"))
         assertEquals("fffffffffd33", PlanExport.sourceKey("x"))
         assertEquals("0645f56c08d0", PlanExport.sourceKey("content://media/external/video/media/42"))
         assertEquals("0148f5830ed2", PlanExport.sourceKey("मुस्कान"))
