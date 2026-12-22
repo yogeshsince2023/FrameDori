@@ -13,7 +13,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
 
-class Face(val feature: FloatArray, val size: Float, val front: Boolean, val crop: ByteArray?)
+class Face(val feature: FloatArray, val size: Float, val front: Boolean, val crop: ByteArray?, val mouth: Float = -1f)
 
 /** YuNet finds faces, SFace (INT8, 10 MB) turns each into 128 numbers; same rules as the Windows app. One shared copy keeps RAM low. */
 class Engine private constructor(ctx: Context) {
@@ -55,7 +55,7 @@ class Engine private constructor(ctx: Context) {
                 val v = FloatArray(128); feat.get(0, 0, v)
                 val norm = sqrt(v.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-8f)
                 for (k in v.indices) v[k] /= norm
-                result.add(Face(v, minOf(f[2], f[3]), front, faceCrop(bmp, f)))
+                result.add(Face(v, minOf(f[2], f[3]), front, faceCrop(bmp, f), SmileLogic.mouthRatio(f[4], f[5], f[6], f[7], f[10], f[11], f[12], f[13])))
                 row.release(); aligned.release(); feat.release()
             }
             return result.sortedByDescending { it.size }

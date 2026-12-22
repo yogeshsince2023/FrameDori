@@ -62,7 +62,12 @@ class ViewerCallbacks(
     val onEdit: ((Hit) -> Unit)? = null,
     val onEditVideo: ((Hit) -> Unit)? = null,
     val onPlayVideo: ((Hit) -> Unit)? = null,
-    val videoDurationOf: (String) -> Long? = { null }
+    val videoDurationOf: (String) -> Long? = { null },
+    val tagSummary: (String) -> String = { "" },
+    val onEditTags: ((Hit) -> Unit)? = null,
+    val momentsOf: (String) -> List<Moment> = { emptyList() },
+    val onPlayMoment: ((Hit, Long) -> Unit)? = null,
+    val onDeleteMoment: ((Long) -> Unit)? = null
 )
 
 /**
@@ -709,6 +714,27 @@ class PhotoViewer(
             row("Camera", m.camera)
             row(if (m.isLocal) "Folder" else "Source", m.folderOrSource)
             if (m.detectedPeople.isNotEmpty()) row("People", m.detectedPeople.joinToString(", "))
+            row("Tags", cb.tagSummary(hit.id).ifBlank { "None yet" })
+            cb.onEditTags?.let { edit ->
+                rows.addView(activity.button("Edit tags", null, Look.QUIET) { d.dismiss(); edit(hit) },
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(4); bottomMargin = activity.dp(8) })
+            }
+            val moments = cb.momentsOf(hit.id)
+            if (moments.isNotEmpty()) {
+                rows.addView(activity.label("Moments", 12f, C.muted, true).apply { setPadding(0, activity.dp(6), 0, activity.dp(2)) })
+                moments.forEach { mo ->
+                    val line = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, activity.dp(2), 0, activity.dp(2)) }
+                    val title = VideoEditLogic.formatTimeMs(mo.startMs) + " – " + VideoEditLogic.formatTimeMs(mo.endMs) + if (mo.label.isNotBlank()) "  " + mo.label else ""
+                    line.addView(activity.label(title, 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    cb.onPlayMoment?.let { play ->
+                        line.addView(activity.label("Play", 13f, C.accent, true).apply { setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8)); isClickable = true; setOnClickListener { d.dismiss(); play(hit, mo.startMs) } })
+                    }
+                    cb.onDeleteMoment?.let { del ->
+                        line.addView(activity.label("Remove", 13f, C.bad, true).apply { setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8)); isClickable = true; setOnClickListener { del(mo.id); line.visibility = View.GONE } })
+                    }
+                    rows.addView(line)
+                }
+            }
             val platforms = PhotoLogic.compatiblePlatforms(m.ratio)
             if (platforms.isNotEmpty()) {
                 row("Compatible shapes", platforms.joinToString(", "))

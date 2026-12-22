@@ -9,6 +9,11 @@ python sorter/cli.py find   <folder> [filters] [--limit N]
 python sorter/cli.py export <folder> --to DIR [filters] [--by ratio|person|person/ratio] [--link]
 python sorter/cli.py sort   <folder> [filters] [--rule P=SHAPES] [--also P=SHAPES] [--platforms a,b] [--dry-run]
                                    [--type video|photo|all] [--keep-duplicates] [--keep-low-quality] [--watch SECONDS]
+python sorter/cli.py tag    <folder> <file> [--add NAME] [--remove NAME] [--group theme|mood|expression|custom] [--start S --end S]
+python sorter/cli.py moment <folder> [<file>] [--start S --end S [--label TEXT]] [--delete ID]   (no flags: list)
+python sorter/cli.py shots  <folder> [filters] [--dest 9:16,16:9] [--seconds 30] [--theme N] [--mood N] [--expression N] [--tag N]
+                                   [--json plan.json] [--csv plan.csv] [--overwrite]   (a shot plan from marked moments and tags)
+python sorter/cli.py shots-check <folder> <plan.json>   (does this plan still fit the files here? missing media is reported)
 <person> is an id (3) or a name ("Priya"). Run any command with -h for its filters.
 """
 import argparse
@@ -23,6 +28,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import library
+import shotplan
 
 def out(data):
     print(json.dumps(data, indent=1, ensure_ascii=False), flush=True)  # flush: --watch rounds must show up at once
@@ -42,6 +48,18 @@ def person_id(db, ref):
     if not row:
         fail(f"No person {ref!r} in this library. Run `people` to list them.")
     return row["id"]
+
+def indexed_file(db, folder, ref):
+    path = Path(ref)
+    path = (path if path.is_absolute() else folder / path).resolve()
+    row = db.execute("SELECT path, duration FROM video WHERE path=?", (str(path),)).fetchone()
+    if not row:
+        fail(f"{ref} is not in this folder's library. Run `scan` first, and give the path as `find` shows it.")
+    return row
+
+def write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="")
 
 def filter_args(parser):
     f = parser.add_argument_group("filters (all optional, combined with AND)")
@@ -106,7 +124,7 @@ def main(argv=None):
         return presets_cmd(argv[1:])
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match"):
+    for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match", "tag", "moment", "shots", "shots-check"):
         s = sub.add_parser(name)
         s.add_argument("folder", type=Path, help="the source folder (its library is kept per folder)")
         if name == "people":
@@ -126,7 +144,32 @@ def main(argv=None):
         if name == "merge":
             s.add_argument("person")
             s.add_argument("--into", required=True)
-        if name in ("find", "export", "sort"):
+        if name == "tag":
+            s.add_argument("file", help="an indexed file: its path, or a path relative to the folder")
+            s.add_argument("--add", action="append", default=[], metavar="NAME")
+            s.add_argument("--remove", action="append", default=[], metavar="NAME")
+            s.add_argument("--group", choices=list(shotplan.CATALOG), help="default: the built-in group of the name, else custom")
+            s.add_argument("--start", type=float, help="seconds: tag only part of a video (needs --end)")
+            s.add_argument("--end", type=float, help="seconds")
+        if name == "moment":
+            s.add_argument("file", nargs="?", help="an indexed video")
+            s.add_argument("--start", type=float, help="seconds")
+            s.add_argument("--end", type=float, help="seconds")
+            s.add_argument("--label", default="")
+            s.add_argument("--delete", type=int, metavar="ID")
+        if name == "shots":
+            s.add_argument("--dest", default="9:16", help="comma list of " + ", ".join(shotplan.DESTINATIONS) + " (default 9:16)")
+            s.add_argument("--seconds", type=float, default=30, help="target length of each plan (default 30)")
+            for group in ("theme", "mood", "expression"):
+                s.add_argument(f"--{group}", action="append", default=[], metavar="NAME", help=f"only videos tagged with this {group} (repeat = OR)")
+            s.add_argument("--tag", action="append", default=[], metavar="NAME", help="only videos with this custom tag (repeat = OR)")
+            s.add_argument("--title", help="title stored in the plan (default: the folder name)")
+            s.add_argument("--json", type=Path, dest="json_out", metavar="FILE.json", help="also write the plan as JSON")
+            s.add_argument("--csv", type=Path, dest="csv_out", metavar="FILE.csv", help="also write the plan as CSV")
+            s.add_argument("--overwrite", action="store_true", help="replace --json/--csv files that already exist")
+        if name == "shots-check":
+            s.add_argument("plan", type=Path, help="a framedori.shotplan JSON file")
+        if name in ("find", "export", "sort", "shots"):
             filter_args(s)
         if name == "sort":
             s.add_argument("--rule", action="append", default=[], metavar="PLATFORM=SHAPES",
@@ -217,6 +260,70 @@ def main(argv=None):
                 fail("A person cannot be merged into itself.")
             library.merge(db, source, target)
             return out({"merged": source, "into": target})
+
+        if a.cmd == "tag":
+            row = indexed_file(db, folder, a.file)
+            start = -1 if a.start is None else round(a.start * 1000)
+            end = -1 if a.end is None else round(a.end * 1000)
+            added, removed = [], 0
+            try:
+                for n in a.remove:
+                    removed += shotplan.remove_tag(db, row["path"], n)
+                for n in a.add:
+                    added.append(dict(zip(("group", "name"), shotplan.add_tag(db, row["path"], n, a.group, start, end))))
+            except ValueError as bad:
+                fail(str(bad))
+            return out({"file": row["path"], "added": added, "removed": removed, "tags": shotplan.tags_of(db, row["path"])})
+
+        if a.cmd == "moment":
+            if a.delete is not None:
+                return out({"deleted": shotplan.delete_moment(db, a.delete)})
+            if a.start is not None or a.end is not None:
+                if not (a.file and a.start is not None and a.end is not None):
+                    fail("A moment needs a file, --start and --end (seconds).")
+                row = indexed_file(db, folder, a.file)
+                try:
+                    made = shotplan.add_moment(db, row["path"], round(a.start * 1000), round(a.end * 1000), a.label,
+                                               round(row["duration"] * 1000) if row["duration"] else None)
+                except ValueError as bad:
+                    fail(str(bad))
+                return out({"id": made, "moments": shotplan.moments_of(db, row["path"])})
+            rows = [indexed_file(db, folder, a.file)] if a.file else db.execute(
+                "SELECT path FROM video WHERE kind='video' ORDER BY path").fetchall()
+            return out([{"file": r["path"], "moments": m} for r in rows if (m := shotplan.moments_of(db, r["path"]))])
+
+        if a.cmd == "shots-check":
+            try:
+                doc = json.loads(a.plan.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError) as bad:
+                fail(f"Cannot read {a.plan}: {bad}")
+            return out(shotplan.check(doc, folder, db))
+
+        if a.cmd == "shots":
+            a.kind = "video"   # plans are for videos
+            dests = [d.strip() for d in a.dest.split(",") if d.strip()]
+            if not dests or any(d not in shotplan.DESTINATIONS for d in dests):
+                fail(f"--dest takes a comma list of {', '.join(shotplan.DESTINATIONS)}.")
+            if not a.seconds > 0:
+                fail("--seconds must be above zero.")
+            for target, suffix in ((a.json_out, ".json"), (a.csv_out, ".csv")):
+                if target and target.suffix.lower() != suffix:
+                    fail(f"{target}: the file name must end in {suffix}.")
+                if target and target.exists() and not a.overwrite:
+                    fail(f"{target} already exists; add --overwrite to replace it.")
+            _, clause, args = query(db, a)
+            wanted = {"theme": a.theme, "mood": a.mood, "expression": a.expression, "custom": a.tag}
+            clips = shotplan.load_clips(db, folder, db.execute("SELECT * FROM video" + clause + " ORDER BY path", args).fetchall(), wanted)
+            plans = [shotplan.build(clips, d, round(a.seconds * 1000)) for d in dests]
+            doc = shotplan.to_document(plans, a.title or folder.name)
+            written = []
+            if a.json_out:
+                write_text(a.json_out, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+                written.append(str(a.json_out.resolve()))
+            if a.csv_out:
+                write_text(a.csv_out, shotplan.to_csv(plans))
+                written.append(str(a.csv_out.resolve()))
+            return out({"clips_considered": len(clips), "written": written, "plan": doc})
 
         people, clause, args = query(db, a)
         if a.cmd == "find":

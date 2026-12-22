@@ -9,11 +9,13 @@ import java.nio.ByteBuffer
 
 class Hit(val id: String, val name: String, val score: Float)
 class FaceRow(val rowid: Long, val file: String, val feature: FloatArray, val size: Float)
+class Trip(val id: Long, val title: String, val startMs: Long?, val endMs: Long?, val notes: String)
+
 class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Long, val faces: Int)
 
 /** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
 class Store(ctx: Context, folderId: String) :
-    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 6) {
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         // exact = 1 when ratio was read from the original photo, 0 when it came from the thumbnail (refreshed in the background)
         db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL, exact INTEGER DEFAULT 0, size_bytes INTEGER, date_ms INTEGER, width INTEGER, height INTEGER, folder TEXT, mime TEXT, media_type TEXT DEFAULT 'photo', duration_ms INTEGER, fps REAL, has_audio INTEGER)")
@@ -21,6 +23,7 @@ class Store(ctx: Context, folderId: String) :
         db.execSQL("CREATE INDEX face_file ON face(file)")
         db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
         createV6Tables(db)
+        createV7Tables(db)
     }
 
     private fun createV6Tables(db: SQLiteDatabase) {
@@ -29,6 +32,18 @@ class Store(ctx: Context, folderId: String) :
         db.execSQL("CREATE TABLE IF NOT EXISTS collection_item(collection_id INTEGER, file TEXT, added_at INTEGER, PRIMARY KEY(collection_id, file))")
         db.execSQL("CREATE TABLE IF NOT EXISTS activity_log(file TEXT, kind TEXT, ts INTEGER, PRIMARY KEY(file, kind))")
         db.execSQL("CREATE TABLE IF NOT EXISTS filter_preset(name TEXT PRIMARY KEY, config TEXT)")
+    }
+
+    /** v7: tags, moments, trips, per-file analysis state and timed face observations. Additive only: nothing older is touched. */
+    private fun createV7Tables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS media_tag(file TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, start_ms INTEGER NOT NULL DEFAULT -1, end_ms INTEGER NOT NULL DEFAULT -1, state TEXT NOT NULL DEFAULT 'confirmed', origin TEXT NOT NULL DEFAULT 'manual', model TEXT, rev TEXT, ts INTEGER, PRIMARY KEY(file, kind, name, start_ms, end_ms))")
+        db.execSQL("CREATE INDEX IF NOT EXISTS media_tag_file ON media_tag(file)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS moment(id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, label TEXT, origin TEXT NOT NULL DEFAULT 'manual', ts INTEGER)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS moment_file ON moment(file)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS trip(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, start_ms INTEGER, end_ms INTEGER, notes TEXT, created_at INTEGER)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS analysis_state(file TEXT NOT NULL, stage TEXT NOT NULL, rev TEXT, status TEXT, ts INTEGER, PRIMARY KEY(file, stage))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS face_obs(file TEXT NOT NULL, t_ms INTEGER NOT NULL, mouth REAL, front INTEGER, model TEXT, rev TEXT)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS face_obs_file ON face_obs(file)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
@@ -61,6 +76,10 @@ class Store(ctx: Context, folderId: String) :
                 createV6Tables(db)
                 db.setTransactionSuccessful()
             } finally { db.endTransaction() }
+        }
+        if (o < 7) {   // one transaction: either all new tables exist or none do, so a killed upgrade simply runs again
+            db.beginTransaction()
+            try { createV7Tables(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
         }
     }
 
@@ -132,7 +151,7 @@ class Store(ctx: Context, folderId: String) :
     /** Local video records that currently have zero indexed face rows (for optional periodic face scanning). */
     @Synchronized fun videosWithoutFaces(): List<Triple<String, String, Long?>> =
         readableDatabase.rawQuery(
-            "SELECT f.id, f.name, f.duration_ms FROM file f WHERE f.media_type='video' AND f.id LIKE 'content://%' AND NOT EXISTS (SELECT 1 FROM face fa WHERE fa.file=f.id)",
+            "SELECT f.id, f.name, f.duration_ms FROM file f WHERE f.media_type='video' AND f.id LIKE 'content://%' AND NOT EXISTS (SELECT 1 FROM face fa WHERE fa.file=f.id) AND NOT EXISTS (SELECT 1 FROM analysis_state a WHERE a.file=f.id AND a.stage='faces' AND a.rev=COALESCE(f.size_bytes,0)||':'||COALESCE(f.date_ms,0))",
             null
         ).use { c ->
             val l = ArrayList<Triple<String, String, Long?>>()
@@ -185,7 +204,7 @@ class Store(ctx: Context, folderId: String) :
         val db = writableDatabase
         val gone = db.rawQuery("SELECT id FROM file", null).use { c -> val l = ArrayList<String>(); while (c.moveToNext()) if (c.getString(0) !in keep) l.add(c.getString(0)); l }
         db.beginTransaction()
-        try { for (id in gone) { db.delete("file", "id=?", arrayOf(id)); db.delete("face", "file=?", arrayOf(id)) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
+        try { for (id in gone) { db.delete("file", "id=?", arrayOf(id)); db.delete("face", "file=?", arrayOf(id)); dropAnalysis(db, id) }; db.setTransactionSuccessful() } finally { db.endTransaction() }
         return gone.size
     }
 
@@ -206,6 +225,7 @@ class Store(ctx: Context, folderId: String) :
             for (id in gone) {
                 db.delete("file", "id=?", arrayOf(id))
                 db.delete("face", "file=?", arrayOf(id))
+                dropAnalysis(db, id)
             }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -440,6 +460,175 @@ class Store(ctx: Context, folderId: String) :
         writableDatabase.delete("filter_preset", "name=?", arrayOf(name))
     }
 
+    // ---- v7: tags, moments, trips, analysis ----------------------------------------------------------------
+
+    private fun dropAnalysis(db: SQLiteDatabase, id: String) {
+        db.delete("media_tag", "file=?", arrayOf(id)); db.delete("moment", "file=?", arrayOf(id))
+        db.delete("analysis_state", "file=?", arrayOf(id)); db.delete("face_obs", "file=?", arrayOf(id))
+    }
+
+    /** Size and date of a file as one string: when it changes, analysis recorded under the old string is stale. */
+    @Synchronized fun revisionOf(id: String): String =
+        readableDatabase.rawQuery("SELECT COALESCE(size_bytes,0)||':'||COALESCE(date_ms,0) FROM file WHERE id=?", arrayOf(id)).use { if (it.moveToFirst()) it.getString(0) else "0:0" }
+
+    /**
+     * Adds a tag. A user tag replaces whatever was there (suggestion or rejection). A model suggestion never overwrites
+     * anything, so a confirmed tag stays confirmed and a rejected one stays rejected through rescans.
+     */
+    @Synchronized fun addTag(file: String, kind: TagKind, name: String, startMs: Long = WHOLE_CLIP, endMs: Long = WHOLE_CLIP,
+                             state: String = TagState.CONFIRMED, origin: String = "manual", model: String? = null, rev: String? = null) {
+        val clean = TagLogic.clean(name) ?: return
+        val cv = ContentValues().apply {
+            put("file", file); put("kind", kind.name); put("name", clean); put("start_ms", startMs); put("end_ms", endMs)
+            put("state", state); put("origin", origin); put("ts", System.currentTimeMillis())
+            if (model != null) put("model", model); if (rev != null) put("rev", rev)
+        }
+        writableDatabase.insertWithOnConflict("media_tag", null, cv, if (origin == "manual") SQLiteDatabase.CONFLICT_REPLACE else SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    @Synchronized fun removeTag(file: String, kind: TagKind, name: String, startMs: Long = WHOLE_CLIP, endMs: Long = WHOLE_CLIP) {
+        writableDatabase.delete("media_tag", "file=? AND kind=? AND name=? AND start_ms=? AND end_ms=?", arrayOf(file, kind.name, name, startMs.toString(), endMs.toString()))
+    }
+
+    /** Accept or reject a suggestion. Rejected rows stay so the same suggestion is not made again. */
+    @Synchronized fun setTagState(file: String, kind: TagKind, name: String, startMs: Long, endMs: Long, state: String) {
+        writableDatabase.execSQL("UPDATE media_tag SET state=?, origin=CASE WHEN ?='confirmed' THEN 'model-confirmed' ELSE origin END, ts=? WHERE file=? AND kind=? AND name=? AND start_ms=? AND end_ms=?",
+            arrayOf<Any>(state, state, System.currentTimeMillis(), file, kind.name, name, startMs, endMs))
+    }
+
+    /** Removes every model suggestion (confirmed and rejected rows are the user's and stay). */
+    @Synchronized fun clearSuggestions(): Int = writableDatabase.delete("media_tag", "state=?", arrayOf(TagState.SUGGESTED))
+
+    private fun readTags(c: android.database.Cursor): MediaTag = MediaTag(
+        c.getString(0), TagKind.entries.firstOrNull { it.name == c.getString(1) } ?: TagKind.CUSTOM, c.getString(2),
+        c.getLong(3), c.getLong(4), c.getString(5), c.getString(6))
+
+    @Synchronized fun tagsOf(file: String): List<MediaTag> =
+        readableDatabase.rawQuery("SELECT file,kind,name,start_ms,end_ms,state,origin FROM media_tag WHERE file=? AND state<>'rejected' ORDER BY kind,name", arrayOf(file)).use { c ->
+            val l = ArrayList<MediaTag>(); while (c.moveToNext()) l.add(readTags(c)); l }
+
+    /** Every non-rejected tag grouped by file. One query, used by filters, counts and exports. */
+    @Synchronized fun allTags(): Map<String, List<MediaTag>> =
+        readableDatabase.rawQuery("SELECT file,kind,name,start_ms,end_ms,state,origin FROM media_tag WHERE state<>'rejected'", null).use { c ->
+            val m = HashMap<String, MutableList<MediaTag>>()
+            while (c.moveToNext()) { val t = readTags(c); m.getOrPut(t.file) { ArrayList() }.add(t) }
+            m
+        }
+
+    @Synchronized fun suggestionCount(): Int =
+        readableDatabase.rawQuery("SELECT count(*) FROM media_tag WHERE state='suggested'", null).use { it.moveToFirst(); it.getInt(0) }
+
+    @Synchronized fun addMoment(file: String, startMs: Long, endMs: Long, label: String, origin: String = "manual"): Long {
+        if (endMs - startMs < 500L) return -1L
+        return writableDatabase.insert("moment", null, ContentValues().apply {
+            put("file", file); put("start_ms", startMs); put("end_ms", endMs); put("label", label.trim()); put("origin", origin); put("ts", System.currentTimeMillis())
+        })
+    }
+
+    @Synchronized fun deleteMoment(id: Long) { writableDatabase.delete("moment", "id=?", arrayOf(id.toString())) }
+
+    @Synchronized fun updateMoment(id: Long, startMs: Long, endMs: Long, label: String) {
+        if (endMs - startMs < 500L) return
+        writableDatabase.execSQL("UPDATE moment SET start_ms=?, end_ms=?, label=? WHERE id=?", arrayOf<Any>(startMs, endMs, label.trim(), id))
+    }
+
+    @Synchronized fun momentsOf(file: String): List<Moment> =
+        readableDatabase.rawQuery("SELECT id,file,start_ms,end_ms,COALESCE(label,'') FROM moment WHERE file=? ORDER BY start_ms", arrayOf(file)).use { c ->
+            val l = ArrayList<Moment>(); while (c.moveToNext()) l.add(Moment(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(4))); l }
+
+    @Synchronized fun allMoments(): Map<String, List<Moment>> =
+        readableDatabase.rawQuery("SELECT id,file,start_ms,end_ms,COALESCE(label,'') FROM moment ORDER BY start_ms", null).use { c ->
+            val m = HashMap<String, MutableList<Moment>>()
+            while (c.moveToNext()) { val x = Moment(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(4)); m.getOrPut(x.file) { ArrayList() }.add(x) }
+            m
+        }
+
+    /** Files whose analysis for [stage] is recorded for their current revision. A file that changed since is not in the set. */
+    @Synchronized fun analysedIds(stage: String): Set<String> =
+        readableDatabase.rawQuery("SELECT a.file FROM analysis_state a JOIN file f ON f.id=a.file WHERE a.stage=? AND a.rev=COALESCE(f.size_bytes,0)||':'||COALESCE(f.date_ms,0)", arrayOf(stage)).use { c ->
+            val s = HashSet<String>(); while (c.moveToNext()) s.add(c.getString(0)); s }
+
+    /** Records that [stage] ran. status: done, noface or failed. "noface" is a result, so the file is not scanned again. */
+    @Synchronized fun markAnalysed(file: String, stage: String, status: String) {
+        writableDatabase.insertWithOnConflict("analysis_state", null, ContentValues().apply {
+            put("file", file); put("stage", stage); put("rev", revisionOf(file)); put("status", status); put("ts", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized fun statusOf(file: String, stage: String): String? =
+        readableDatabase.rawQuery("SELECT status FROM analysis_state WHERE file=? AND stage=?", arrayOf(file, stage)).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    /** Replaces the timed observations of one video. Identity (the face table) and expression cues stay in separate tables. */
+    @Synchronized fun replaceObservations(file: String, obs: List<FaceObservation>, model: String) {
+        val db = writableDatabase
+        val rev = revisionOf(file)
+        db.beginTransaction()
+        try {
+            db.delete("face_obs", "file=?", arrayOf(file))
+            for (o in obs) db.insert("face_obs", null, ContentValues().apply {
+                put("file", file); put("t_ms", o.tMs); put("mouth", o.mouthRatio); put("front", if (o.front) 1 else 0); put("model", model); put("rev", rev)
+            })
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun observationsOf(file: String): List<FaceObservation> =
+        readableDatabase.rawQuery("SELECT t_ms,mouth,front FROM face_obs WHERE file=? ORDER BY t_ms", arrayOf(file)).use { c ->
+            val l = ArrayList<FaceObservation>(); while (c.moveToNext()) l.add(FaceObservation(c.getLong(0), c.getFloat(1), c.getInt(2) == 1)); l }
+
+    /** Removes only the expression analysis (suggestions, observations, state) and keeps the user's own tags. */
+    @Synchronized fun clearExpressionAnalysis() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("media_tag", "state=?", arrayOf(TagState.SUGGESTED))
+            db.delete("face_obs", null, null)
+            db.delete("analysis_state", "stage IN ('expression','moments')", null)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    /** Local videos without a detailed-moments analysis for their current revision. */
+    @Synchronized fun videosWithoutMoments(): List<Triple<String, String, Long?>> =
+        readableDatabase.rawQuery(
+            "SELECT f.id, f.name, f.duration_ms FROM file f WHERE f.media_type='video' AND f.id LIKE 'content://%' AND NOT EXISTS (SELECT 1 FROM analysis_state a WHERE a.file=f.id AND a.stage='moments' AND a.rev=COALESCE(f.size_bytes,0)||':'||COALESCE(f.date_ms,0))",
+            null
+        ).use { c ->
+            val l = ArrayList<Triple<String, String, Long?>>()
+            while (c.moveToNext()) l.add(Triple(c.getString(0), c.getString(1) ?: "video", if (c.isNull(2)) null else c.getLong(2)))
+            l
+        }
+
+    /** Drops this file's pending model suggestions before a new analysis; confirmed and rejected rows stay. */
+    @Synchronized fun clearSuggestionsFor(file: String) { writableDatabase.delete("media_tag", "file=? AND state=?", arrayOf(file, TagState.SUGGESTED)) }
+
+    /** Smile ranges the user already decided on (confirmed or rejected). A rescan must not suggest them again. */
+    @Synchronized fun smileRangesBlocked(file: String): List<LongRange> =
+        readableDatabase.rawQuery("SELECT start_ms,end_ms FROM media_tag WHERE file=? AND kind='EXPRESSION' AND name='Smiling' AND state<>'suggested' AND start_ms>=0", arrayOf(file)).use { c ->
+            val l = ArrayList<LongRange>(); while (c.moveToNext()) l.add(c.getLong(0)..c.getLong(1)); l }
+
+    /** Model suggestions waiting for review. */
+    @Synchronized fun suggestions(): List<MediaTag> =
+        readableDatabase.rawQuery("SELECT file,kind,name,start_ms,end_ms,state,origin FROM media_tag WHERE state='suggested' ORDER BY file,start_ms", null).use { c ->
+            val l = ArrayList<MediaTag>(); while (c.moveToNext()) l.add(readTags(c)); l }
+
+    @Synchronized fun addTrip(title: String, startMs: Long?, endMs: Long?, notes: String): Long {
+        val t = title.trim().take(80); if (t.isEmpty()) return -1L
+        return writableDatabase.insert("trip", null, ContentValues().apply {
+            put("title", t); if (startMs != null) put("start_ms", startMs); if (endMs != null) put("end_ms", endMs)
+            put("notes", notes.trim().take(500)); put("created_at", System.currentTimeMillis())
+        })
+    }
+
+    @Synchronized fun deleteTrip(id: Long) { writableDatabase.delete("trip", "id=?", arrayOf(id.toString())) }
+
+    @Synchronized fun trips(): List<Trip> =
+        readableDatabase.rawQuery("SELECT id,title,start_ms,end_ms,COALESCE(notes,'') FROM trip ORDER BY COALESCE(start_ms,created_at) DESC", null).use { c ->
+            val l = ArrayList<Trip>()
+            while (c.moveToNext()) l.add(Trip(c.getLong(0), c.getString(1), if (c.isNull(2)) null else c.getLong(2), if (c.isNull(3)) null else c.getLong(3), c.getString(4)))
+            l
+        }
+
     /** Clears locally cached thumbnails, face vectors, and activity logs for privacy when requested by the user. */
     @Synchronized fun clearCachedMediaData() {
         val db = writableDatabase
@@ -450,6 +639,10 @@ class Store(ctx: Context, folderId: String) :
             db.delete("favorite", null, null)
             db.delete("collection_item", null, null)
             db.delete("activity_log", null, null)
+            db.delete("media_tag", null, null)
+            db.delete("moment", null, null)
+            db.delete("analysis_state", null, null)
+            db.delete("face_obs", null, null)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

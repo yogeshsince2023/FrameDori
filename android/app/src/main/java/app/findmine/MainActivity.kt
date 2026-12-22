@@ -114,7 +114,7 @@ class MainActivity : Activity() {
         val st = store ?: return
         val (d, box) = sheet()
         box.addView(label("Clear cached media data?", 20f, C.text, true))
-        box.addView(label("This removes cached thumbnails, face fingerprints, collections and history for ${active?.title ?: "this source"}. Your original files on the phone are not deleted.", 14f, C.text2), lp(8, 0))
+        box.addView(label("This removes cached thumbnails, face fingerprints, tags, moments, collections and history for ${active?.title ?: "this source"}. Your original files on the phone are not deleted.", 14f, C.text2), lp(8, 0))
         val row = LinearLayout(this)
         row.addView(button("Cancel", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         row.addView(button("Clear cache", null, Look.PRIMARY) {
@@ -168,6 +168,17 @@ class MainActivity : Activity() {
     private var itemMeta: Map<String, ItemMeta> = emptyMap()
     private var galleryState = GalleryFilterState()
     private var videoState = VideoFilterState()
+    private var tagState = TagFilterState()
+    private var dateLabel: String? = null
+    private var tagMap: Map<String, List<MediaTag>> = emptyMap()
+    private var momentMap: Map<String, List<Moment>> = emptyMap()
+    private var expressionDone: Set<String> = emptySet()
+    private var tagsDirty = true
+    private var tagsStore: Store? = null
+    private var smileOn = false
+    private var smileSensitivity = SmileLogic.Sensitivity.BALANCED
+    private var planTargetMs = 30_000L
+    private var planDests = setOf("9:16", "16:9")
     private var gridCols = 3
     private var includeScreenshots = false
     private val inaccessibleIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -228,6 +239,8 @@ class MainActivity : Activity() {
         activeId = prefs.getString("active", null)?.takeIf { id -> sources.any { it.id == id } } ?: sources.firstOrNull()?.id
         gridCols = prefs.getInt("grid_cols", 3).coerceIn(2, 4)
         includeScreenshots = prefs.getBoolean("include_screenshots", false)
+        smileOn = prefs.getBoolean("smile_on", false)
+        smileSensitivity = SmileLogic.Sensitivity.entries.firstOrNull { it.name == prefs.getString("smile_sens", "") } ?: SmileLogic.Sensitivity.BALANCED
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true; setBackgroundColor(C.bg) }
         body = FrameLayout(this)
         root.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -397,11 +410,13 @@ class MainActivity : Activity() {
 
     /** Full Library view: excludes inaccessible URIs under restricted access, applies media type + video + shape + gallery filters + sort. */
     private fun libraryItems(): List<Hit> {
+        ensureTags()
         val ratios = store?.ratios() ?: emptyMap()
         val filtered = photos.filter { h ->
             h.id !in inaccessibleIds &&
                 VideoLogic.matches(itemMeta[h.id], videoState) &&
-                GalleryLogic.matches(h, itemMeta[h.id], galleryState, filter, ratios[h.id])
+                GalleryLogic.matches(h, itemMeta[h.id], galleryState, filter, ratios[h.id]) &&
+                (tagState.isEmpty() || TagLogic.matches(tagMap[h.id].orEmpty(), h.id in expressionDone, tagState))
         }
         return GalleryLogic.sort(filtered, itemMeta, galleryState.sort)
     }
@@ -601,7 +616,7 @@ class MainActivity : Activity() {
             }
         }
         addView(searchBox, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(8) })
-        val fCount = galleryState.activeCount(filter != null) + videoState.sheetActiveCount()
+        val fCount = galleryState.activeCount(filter != null) + videoState.sheetActiveCount() + tagState.activeCount()
         val filterLabel = if (fCount > 0) "Filters ($fCount)" else "Filters"
         addView(button(filterLabel, "filter", Look.QUIET) { showFiltersSheet() }.apply { minimumHeight = dp(44); setPadding(dp(12), 0, dp(12), 0) })
     }
@@ -616,7 +631,9 @@ class MainActivity : Activity() {
             }
             addView(mini("All") { selectedIds.clear(); selectedIds.addAll(visible.map { it.id }); showTab(Tab.LIBRARY) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
             addView(mini("Invert") { val next = GalleryLogic.invertSelection(selectedIds, visible.map { it.id }); selectedIds.clear(); selectedIds.addAll(next); if (selectedIds.isEmpty()) selectionMode = false; showTab(Tab.LIBRARY) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
-            addView(mini("Clear") { selectedIds.clear(); selectionMode = false; showTab(Tab.LIBRARY) })
+            addView(mini("Clear") { selectedIds.clear(); selectionMode = false; showTab(Tab.LIBRARY) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            addView(mini("Tag") { showTagSheet(visible.filter { it.id in selectedIds }.map { it.id }) { showTab(Tab.LIBRARY) } }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            addView(mini("Plan") { showPlanSheet(visible.filter { it.id in selectedIds }) })
         },
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0)
@@ -749,6 +766,10 @@ class MainActivity : Activity() {
         }
         col.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(fpsRow) })
 
+        addDateSection(col, d)
+        addTagFilterSection(col, d)
+        addExpressionSection(col, d)
+
         // Screenshot toggle (default OFF)
         val ssRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(16), 0, dp(6))
@@ -785,13 +806,384 @@ class MainActivity : Activity() {
         box.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.58f).toInt()))
         val btnRow = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
         btnRow.addView(button("Reset", null, Look.OUTLINE) {
-            filter = null; galleryState = GalleryFilterState(); videoState = VideoFilterState(); d.dismiss(); showTab(Tab.LIBRARY)
+            filter = null; galleryState = GalleryFilterState(); videoState = VideoFilterState(); tagState = TagFilterState(); dateLabel = null; d.dismiss(); showTab(Tab.LIBRARY)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         btnRow.addView(button("Save preset", null, Look.PRIMARY) {
             d.dismiss(); savePresetDialog()
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
         box.addView(btnRow)
         showSheet(d, box)
+    }
+
+    // ---- Tags, moments, trips and shot plans (0.9.0) ----------------------------------------------------------
+
+    /** Reloads tags, moments and the expression-analysis state when they changed (or the source changed). */
+    private fun ensureTags() {
+        val st = store
+        if (st == null) { tagMap = emptyMap(); momentMap = emptyMap(); expressionDone = emptySet(); return }
+        if (!tagsDirty && tagsStore === st) return
+        tagMap = st.allTags(); momentMap = st.allMoments(); expressionDone = st.analysedIds("expression")
+        tagsStore = st; tagsDirty = false
+    }
+
+    private fun scrollRow(views: List<View>): View = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(LinearLayout(context).apply {
+            views.forEach { addView(it, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) }) }
+        })
+    }
+
+    private fun textField(hint: String) = EditText(this).apply {
+        this.hint = hint; setHintTextColor(C.muted); setTextColor(C.text); textSize = 16f; setSingleLine()
+        setPadding(dp(14), 0, dp(14), 0); background = shape(C.bg, 12, C.line)
+    }
+
+    private fun sectionTitle(text: String) = label(text, 13f, C.muted, true).apply { setPadding(0, dp(14), 0, dp(6)) }
+
+    private fun dayText(ms: Long?): String = ms?.let { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(it)) } ?: ""
+
+    /** Date windows, trips and a custom range for the Library filter. */
+    private fun addDateSection(col: LinearLayout, d: Dialog) {
+        col.addView(sectionTitle("Date"))
+        val chips = ArrayList<View>()
+        val anyOn = galleryState.fromMs == null && galleryState.toMs == null
+        DateLogic.Window.entries.forEach { w ->
+            val on = if (w == DateLogic.Window.ANY) anyOn else dateLabel == w.label
+            chips.add(chip(w.label, on) {
+                val from = w.days?.let { System.currentTimeMillis() - it * 86_400_000L }
+                galleryState = galleryState.copy(fromMs = from, toMs = null); dateLabel = if (from == null) null else w.label
+                d.dismiss(); showTab(Tab.LIBRARY)
+            })
+        }
+        chips.add(chip(if (!anyOn && DateLogic.Window.entries.none { it.label == dateLabel }) (dateLabel ?: "Custom range") else "Pick dates…", !anyOn && DateLogic.Window.entries.none { it.label == dateLabel }) { d.dismiss(); showDateRangeDialog() })
+        store?.trips()?.forEach { t ->
+            chips.add(chip(t.title, dateLabel == t.title && !anyOn) {
+                galleryState = galleryState.copy(fromMs = t.startMs, toMs = t.endMs); dateLabel = t.title
+                d.dismiss(); showTab(Tab.LIBRARY)
+            })
+        }
+        col.addView(scrollRow(chips))
+    }
+
+    private fun showDateRangeDialog() {
+        val (d, box) = sheet()
+        box.addView(label("Pick dates", 20f, C.text, true))
+        box.addView(label("Use year-month-day, for example 2026-06-01. Leave one empty for no limit. Days are counted in UTC.", 13f, C.text2), lp(4, 0))
+        val from = textField("From (yyyy-mm-dd)").apply { setText(dayText(galleryState.fromMs)) }
+        val to = textField("To (yyyy-mm-dd)").apply { setText(dayText(galleryState.toMs)) }
+        box.addView(from, lp(12, 0).apply { height = dp(52) })
+        box.addView(to, lp(8, 0).apply { height = dp(52) })
+        box.addView(button("Apply", null, Look.PRIMARY) {
+            val f = from.text.toString().trim(); val t = to.text.toString().trim()
+            val fromMs = if (f.isEmpty()) null else DateLogic.parseDay(f, false)
+            val toMs = if (t.isEmpty()) null else DateLogic.parseDay(t, true)
+            if ((f.isNotEmpty() && fromMs == null) || (t.isNotEmpty() && toMs == null)) { toast("Use the form 2026-06-01"); return@button }
+            if (fromMs != null && toMs != null && fromMs > toMs) { toast("The start date is after the end date"); return@button }
+            galleryState = galleryState.copy(fromMs = fromMs, toMs = toMs)
+            dateLabel = if (fromMs == null && toMs == null) null else "${f.ifEmpty { "…" }} to ${t.ifEmpty { "…" }}"
+            d.dismiss(); showTab(Tab.LIBRARY)
+        }, lp(14, 0))
+        showSheet(d, box)
+    }
+
+    /** Themes, moods, expressions and custom tags that exist now, as multi-select chips (OR inside a group, AND across groups). */
+    private fun addTagFilterSection(col: LinearLayout, d: Dialog) {
+        ensureTags()
+        col.addView(sectionTitle("Tags (themes, moods, expressions)"))
+        val all = tagMap.values.flatten()
+        val any = TagKind.entries.any { TagLogic.namesInUse(all, it).isNotEmpty() }
+        if (!any) col.addView(label("No tags yet. Long-press items, tap Tag, and add your own. Tags stay on this phone.", 13f, C.text2))
+        fun reopen() { d.dismiss(); showTab(Tab.LIBRARY); showFiltersSheet() }
+        TagKind.entries.forEach { kind ->
+            val names = TagLogic.namesInUse(all, kind)
+            if (names.isEmpty()) return@forEach
+            col.addView(label(kind.label, 12f, C.muted).apply { setPadding(0, dp(8), 0, dp(4)) })
+            col.addView(scrollRow(names.map { nm -> chip(nm, tagState.group(kind).any { TagLogic.key(it) == TagLogic.key(nm) }) { tagState = tagState.toggled(kind, nm); reopen() } }))
+        }
+        col.addView(label("Needs", 12f, C.muted).apply { setPadding(0, dp(8), 0, dp(4)) })
+        col.addView(scrollRow(listOf(
+            chip("Untagged", tagState.untaggedOnly) { tagState = tagState.copy(untaggedOnly = !tagState.untaggedOnly); reopen() },
+            chip("Not analysed", tagState.notAnalysed) { tagState = tagState.copy(notAnalysed = !tagState.notAnalysed); reopen() }
+        )))
+        if (!tagState.isEmpty()) col.addView(label("Only confirmed tags count. Suggestions never change results until you accept them.", 12f, C.muted).apply { setPadding(0, dp(6), 0, 0) })
+        if (store != null) col.addView(button("Plan shots from these results", "collections", Look.QUIET) {
+            d.dismiss(); showPlanSheet(libraryItems())
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+    }
+
+    /** PROTOTYPE controls: smile suggestions, the detailed scan and the review queue. Local phone libraries only. */
+    private fun addExpressionSection(col: LinearLayout, d: Dialog) {
+        val st = store ?: return
+        if (active?.isLocal != true) return
+        col.addView(sectionTitle("Smiles and detailed moments (prototype)"))
+        col.addView(label("Looks at mouth shape on faces found in your videos and only suggests. A suggestion does nothing until you accept it. Accuracy is not validated, and faces turned away are skipped.", 12f, C.text2))
+        val sw = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(4)) }
+        sw.addView(label("Suggest smiles when scanning videos", 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        sw.addView(Switch(this).apply {
+            isChecked = smileOn
+            setOnCheckedChangeListener { _, on -> smileOn = on; prefs.edit().putBoolean("smile_on", on).apply() }
+        })
+        col.addView(sw)
+        val sens = SmileLogic.Sensitivity.entries
+        col.addView(Segmented(this, sens.map { it.label }, sens.indexOf(smileSensitivity)) { i ->
+            smileSensitivity = sens[i]; prefs.edit().putString("smile_sens", smileSensitivity.name).apply()
+        })
+        if (scanningVideoFaces) {
+            col.addView(button("Stop video scan", "refresh", Look.OUTLINE) { cancelVideoFaces = true; d.dismiss(); toast("Stopping after this video. Run it again to continue") }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        } else {
+            val todo = st.videosWithoutMoments().filter { it.first !in inaccessibleIds }
+            val frames = todo.sumOf { (VideoLogic.intervalTimestampsUs(it.third).size).toLong() }
+            col.addView(button(if (todo.isEmpty()) "Detailed moments: nothing left to scan" else "Detailed scan: ${n(todo.size)} videos, about ${n(frames.toInt())} frames", "refresh", Look.QUIET) {
+                if (todo.isEmpty()) toast("Every local video already has a detailed analysis") else { d.dismiss(); toast("Detailed scan started. It reads a frame every 2 seconds and can be stopped and resumed"); startVideoFaceScan(detailed = true) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        val pending = st.suggestionCount()
+        col.addView(button(if (pending == 0) "No suggestions to review" else "Review $pending suggestions", "photos", Look.QUIET) {
+            if (pending == 0) toast("Nothing to review yet") else { d.dismiss(); showSuggestionsSheet() }
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        col.addView(button("Clear expression analysis", "trash", Look.OUTLINE) {
+            if (scanningVideoFaces) { toast("Stop the video scan first"); return@button }
+            Thread { st.clearExpressionAnalysis(); runOnUiThread { tagsDirty = true; toast("Suggestions and expression analysis cleared. Your own tags stay"); d.dismiss(); showTab(Tab.LIBRARY) } }.start()
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+    }
+
+    /** Add or remove whole-clip tags on [ids]. Built-in names first, then names already in use, then a free-text field. */
+    private fun showTagSheet(ids: List<String>, done: () -> Unit) {
+        val st = store ?: return
+        if (ids.isEmpty()) { toast("Select something first"); return }
+        val (d, box) = sheet()
+        box.addView(label(if (ids.size == 1) "Tags" else "Tag ${n(ids.size)} items", 20f, C.text, true))
+        box.addView(label("Saved only on this phone. Your original files are never changed.", 13f, C.text2), lp(4, 0))
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(col)
+        box.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.5f).toInt()))
+        var changed = false
+        fun render() {
+            col.removeAllViews()
+            val per = ids.map { st.tagsOf(it).filter { t -> t.wholeClip && t.state == TagState.CONFIRMED } }
+            fun count(kind: TagKind, name: String) = per.count { l -> l.any { it.kind == kind && TagLogic.key(it.name) == TagLogic.key(name) } }
+            fun flip(kind: TagKind, name: String) {
+                val everyone = count(kind, name) == ids.size
+                ids.forEach { id -> if (everyone) st.removeTag(id, kind, st.tagsOf(id).firstOrNull { it.wholeClip && it.kind == kind && TagLogic.key(it.name) == TagLogic.key(name) }?.name ?: name) else st.addTag(id, kind, name) }
+                changed = true; tagsDirty = true; render()
+            }
+            TagKind.entries.forEach { kind ->
+                val inUse = TagLogic.namesInUse(tagMap.values.flatten(), kind)
+                val names = (TagCatalog.builtins(kind) + inUse).distinctBy { TagLogic.key(it) }
+                if (names.isEmpty()) return@forEach
+                col.addView(sectionTitle(kind.label))
+                val chips = names.map { nm ->
+                    val c = count(kind, nm)
+                    chip(if (c in 1 until ids.size) "$nm ($c)" else nm, c == ids.size) { flip(kind, nm) }
+                }
+                chips.chunked(3).forEach { row -> col.addView(scrollRow(row), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) }) }
+            }
+        }
+        render()
+        val field = textField("Add your own tag, e.g. Grandma's house")
+        box.addView(field, lp(10, 0).apply { height = dp(52) })
+        fun addTyped() {
+            val nm = TagLogic.clean(field.text.toString()) ?: return
+            val kind = TagLogic.kindFor(nm)
+            ids.forEach { st.addTag(it, kind, nm) }
+            field.setText(""); changed = true; tagsDirty = true; ensureTags(); render()
+        }
+        val row = LinearLayout(this).apply { setPadding(0, dp(10), 0, 0) }
+        row.addView(button("Add tag", "plus", Look.QUIET) { addTyped() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(button("Done", null, Look.PRIMARY) { d.dismiss(); tagsDirty = true; ensureTags(); if (changed) done() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        box.addView(row)
+        d.setOnDismissListener { if (changed) { tagsDirty = true; ensureTags() } }
+        showSheet(d, box)
+    }
+
+    /** Review queue for model suggestions: play the range, accept or reject. */
+    private fun showSuggestionsSheet() {
+        val st = store ?: return
+        val (d, box) = sheet()
+        val list = st.suggestions().filter { it.file !in inaccessibleIds }
+        box.addView(label("Review suggestions (prototype)", 20f, C.text, true))
+        box.addView(label("A smile suggestion comes from mouth shape only and can be wrong. Accept to make it a real tag; reject so it is not suggested again.", 13f, C.text2), lp(4, 0))
+        if (list.isEmpty()) {
+            box.addView(label("Nothing waiting.", 14f, C.text2), lp(12, 0))
+            box.addView(button("Close", null, Look.PRIMARY) { d.dismiss() }, lp(12, 0))
+            showSheet(d, box); return
+        }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(col)
+        box.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.5f).toInt()))
+        list.take(60).forEach { t ->
+            val hit = photos.firstOrNull { it.id == t.file }
+            val line = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            val nm = itemMeta[t.file]?.name ?: hit?.name ?: "Video"
+            line.addView(label("$nm  ${VideoEditLogic.formatTimeMs(t.startMs)} – ${VideoEditLogic.formatTimeMs(t.endMs)}  ${t.name}", 14f, C.text))
+            val acts = LinearLayout(this).apply { setPadding(0, dp(4), 0, 0) }
+            fun act(text: String, color: Int, tap: () -> Unit) = label(text, 13f, color, true).apply {
+                setPadding(dp(12), dp(8), dp(12), dp(8)); background = shape(C.raised, 8); isClickable = true; setOnClickListener { tap() }
+            }
+            if (hit != null) acts.addView(act("Play", C.accent) { VideoPlayerDialog(this@MainActivity, hit, itemMeta[hit.id], null, t.startMs).show() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            acts.addView(act("Accept", C.accent) { st.setTagState(t.file, t.kind, t.name, t.startMs, t.endMs, TagState.CONFIRMED); tagsDirty = true; line.visibility = View.GONE }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            acts.addView(act("Reject", C.bad) { st.setTagState(t.file, t.kind, t.name, t.startMs, t.endMs, TagState.REJECTED); tagsDirty = true; line.visibility = View.GONE })
+            line.addView(acts)
+            col.addView(line)
+        }
+        if (list.size > 60) col.addView(label("${n(list.size - 60)} more after these.", 12f, C.muted))
+        box.addView(button("Done", null, Look.PRIMARY) { d.dismiss(); ensureTags(); showTab(Tab.LIBRARY) }, lp(12, 0))
+        showSheet(d, box)
+    }
+
+    /** Save a start/end range chosen in the video editor as a named moment. */
+    private fun showMomentSheet(h: Hit, startMs: Long, endMs: Long) {
+        val st = store ?: return
+        val (d, box) = sheet()
+        box.addView(label("Save moment", 20f, C.text, true))
+        box.addView(label("${VideoEditLogic.formatTimeMs(startMs)} – ${VideoEditLogic.formatTimeMs(endMs)} of ${itemMeta[h.id]?.name ?: h.name}", 13f, C.text2), lp(4, 0))
+        val field = textField("Label (optional), e.g. Summit reaction")
+        box.addView(field, lp(12, 0).apply { height = dp(52) })
+        box.addView(button("Save moment", null, Look.PRIMARY) {
+            val id = st.addMoment(h.id, startMs, endMs, field.text.toString().trim().take(80))
+            tagsDirty = true; d.dismiss(); toast(if (id > 0) "Moment saved. It is listed in the video's details" else "Could not save the moment")
+        }, lp(14, 0))
+        showSheet(d, box)
+    }
+
+    private fun addTripsBlock(col: LinearLayout, st: Store) {
+        col.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), dp(22), dp(20), dp(8))
+            addView(label("Trips", 13f, C.muted, true), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(label("New trip", 13f, C.accent, true).apply { setPadding(dp(8), dp(6), dp(8), dp(6)); isClickable = true; setOnClickListener { showTripDialog(st) } })
+        })
+        val trips = st.trips()
+        if (trips.isEmpty()) col.addView(label("A trip is a date range. Tap one to show only what was captured in it.", 14f, C.text2).apply { setPadding(dp(20), 0, dp(20), dp(12)) })
+        trips.forEach { t ->
+            val inside = photos.count { it.id !in inaccessibleIds && DateLogic.matches(itemMeta[it.id]?.dateMs, t.startMs, t.endMs) }
+            col.addView(card(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(label(t.title, 16f, C.text, true))
+                    addView(label("${dayText(t.startMs).ifEmpty { "…" }} to ${dayText(t.endMs).ifEmpty { "…" }} · ${n(inside)} items" + if (t.notes.isNotBlank()) " · ${t.notes}" else "", 13f, C.text2), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(FrameLayout(context).apply {
+                    contentDescription = "Delete trip ${t.title}"; isClickable = true
+                    addView(icon("trash", C.muted, 18), FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+                    setOnClickListener { st.deleteTrip(t.id); showTab(Tab.COLLECTIONS) }
+                }, LinearLayout.LayoutParams(dp(44), dp(44)))
+            }).apply {
+                isClickable = true; pressable()
+                setOnClickListener { galleryState = galleryState.copy(fromMs = t.startMs, toMs = t.endMs); dateLabel = t.title; showTab(Tab.LIBRARY) }
+            }, lp())
+        }
+    }
+
+    private fun showTripDialog(st: Store) {
+        val (d, box) = sheet()
+        box.addView(label("New trip", 20f, C.text, true))
+        box.addView(label("A trip is only a date range and a name on this phone. Nothing is moved.", 13f, C.text2), lp(4, 0))
+        val title = textField("Name, e.g. Manali, June 2026")
+        val from = textField("First day (yyyy-mm-dd)")
+        val to = textField("Last day (yyyy-mm-dd)")
+        val notes = textField("Notes (optional)")
+        listOf(title, from, to, notes).forEachIndexed { i, v -> box.addView(v, lp(if (i == 0) 12 else 8, 0).apply { height = dp(52) }) }
+        box.addView(button("Save trip", null, Look.PRIMARY) {
+            val f = from.text.toString().trim(); val t = to.text.toString().trim()
+            val fromMs = if (f.isEmpty()) null else DateLogic.parseDay(f, false)
+            val toMs = if (t.isEmpty()) null else DateLogic.parseDay(t, true)
+            when {
+                title.text.isBlank() -> toast("Give the trip a name")
+                f.isEmpty() && t.isEmpty() -> toast("Add at least one date")
+                (f.isNotEmpty() && fromMs == null) || (t.isNotEmpty() && toMs == null) -> toast("Use the form 2026-06-01")
+                fromMs != null && toMs != null && fromMs > toMs -> toast("The first day is after the last day")
+                else -> { st.addTrip(title.text.toString(), fromMs, toMs, notes.text.toString()); d.dismiss(); showTab(Tab.COLLECTIONS) }
+            }
+        }, lp(14, 0))
+        showSheet(d, box)
+    }
+
+    // ---- Shot plans ---------------------------------------------------------------------------------------------
+
+    private fun shotInputs(hits: List<Hit>): List<ShotInput> {
+        val st = store ?: return emptyList()
+        ensureTags()
+        val favs = st.favoriteIds()
+        return hits.mapNotNull { h ->
+            val m = itemMeta[h.id] ?: return@mapNotNull null
+            if (m.mediaType != "video" || h.id in inaccessibleIds) return@mapNotNull null
+            ShotInput(h.id, m.name, m.ratio, m.durationMs, m.dateMs, m.width, m.height, m.hasAudio, h.id in favs, tagMap[h.id].orEmpty(), momentMap[h.id].orEmpty())
+        }
+    }
+
+    private fun showPlanSheet(hits: List<Hit>) {
+        val inputs = shotInputs(hits)
+        if (inputs.isEmpty()) { toast("No videos here to plan. Select videos, or filter to videos first"); return }
+        val (d, box) = sheet()
+        box.addView(label("Plan shots", 20f, C.text, true))
+        box.addView(label("${n(inputs.size)} videos. A suggested order from tags, favourites, moments and shape. The plan is a list; no video is edited and nothing leaves this phone until you export.", 13f, C.text2), lp(4, 0))
+        box.addView(sectionTitle("Destinations"))
+        val destRow = LinearLayout(this)
+        val preview = label("", 12f, C.text)
+        val previewScroll = ScrollView(this).apply { addView(preview) }
+        var plans: List<ShotPlan> = emptyList()
+        fun refresh() {
+            plans = Destinations.all.filter { it.name in planDests }.map { ShotPlanner.build(inputs, it, planTargetMs) }
+            preview.text = if (plans.isEmpty()) "Pick at least one destination." else PlanExport.text(plans)
+        }
+        fun drawDests() {
+            destRow.removeAllViews()
+            Destinations.all.forEach { dest ->
+                destRow.addView(chip(dest.label, dest.name in planDests) {
+                    planDests = if (dest.name in planDests) planDests - dest.name else planDests + dest.name
+                    drawDests(); refresh()
+                }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            }
+        }
+        drawDests()
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(destRow) })
+        box.addView(sectionTitle("Target length"))
+        val lengths = listOf(15, 30, 60, 90)
+        box.addView(Segmented(this, lengths.map { "$it s" }, lengths.indexOf((planTargetMs / 1000L).toInt()).coerceAtLeast(0)) { i -> planTargetMs = lengths[i] * 1000L; refresh() })
+        box.addView(previewScroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.3f).toInt()).apply { topMargin = dp(12) })
+        refresh()
+        val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
+        row.addView(button("Close", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(button("Export CSV + JSON", "download", Look.PRIMARY) {
+            if (plans.isEmpty()) { toast("Pick a destination"); return@button }
+            d.dismiss(); exportPlans(inputs)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        box.addView(row)
+        showSheet(d, box)
+    }
+
+    /** Re-checks access, rebuilds the plans from what is still readable, and writes CSV + JSON to Downloads/Find My Photos. */
+    private fun exportPlans(inputs: List<ShotInput>) {
+        val destinations = Destinations.all.filter { it.name in planDests }
+        val target = planTargetMs
+        Thread {
+            val readable = inputs.filter { i ->
+                runCatching { contentResolver.query(Uri.parse(i.id), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true }.getOrDefault(false)
+            }
+            val skipped = inputs.size - readable.size
+            val plans = destinations.map { ShotPlanner.build(readable, it, target) }
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+            fun write(name: String, mime: String, text: String): Boolean {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Find My Photos")
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+                return runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
+            }
+            val ok = readable.isNotEmpty() &&
+                write("shot-plan-$stamp.csv", "text/csv", PlanExport.csv(plans)) &&
+                write("shot-plan-$stamp.json", "application/json", PlanExport.json(plans, "Shot plan ${active?.title ?: ""}".trim()))
+            toast(when {
+                readable.isEmpty() -> "None of those videos are readable right now, so nothing was exported"
+                !ok -> "Could not write the files to Downloads"
+                skipped > 0 -> "Exported to Downloads/Find My Photos ($skipped videos skipped: no access)"
+                else -> "Exported to Downloads/Find My Photos: shot-plan-$stamp.csv and .json"
+            })
+        }.start()
     }
 
     private fun savePresetDialog() {
@@ -818,6 +1210,14 @@ class MainActivity : Activity() {
                 .put("resolution", videoState.resolution.name)
                 .put("audio", videoState.audio.name)
                 .put("minFps", videoState.minFps?.toDouble() ?: -1.0)
+                .put("tThemes", org.json.JSONArray(tagState.themes.toList()))
+                .put("tMoods", org.json.JSONArray(tagState.moods.toList()))
+                .put("tExpr", org.json.JSONArray(tagState.expressions.toList()))
+                .put("tCustom", org.json.JSONArray(tagState.custom.toList()))
+                .put("untagged", tagState.untaggedOnly)
+                .put("notAnalysed", tagState.notAnalysed)
+                .put("fromMs", galleryState.fromMs ?: -1L)
+                .put("toMs", galleryState.toMs ?: -1L)
                 .toString()
             store?.savePreset(nm, json)
             d.dismiss(); toast("Saved preset \"$nm\"")
@@ -833,8 +1233,13 @@ class MainActivity : Activity() {
                 orientation = OrientationFilter.entries.firstOrNull { it.name == o.optString("ori") } ?: OrientationFilter.ALL,
                 format = FormatFilter.entries.firstOrNull { it.name == o.optString("fmt") } ?: FormatFilter.ALL,
                 sort = SortOrder.entries.firstOrNull { it.name == o.optString("sort") } ?: SortOrder.NEWEST,
-                folder = o.optString("folder", "").ifBlank { null }
+                folder = o.optString("folder", "").ifBlank { null },
+                fromMs = o.optLong("fromMs", -1L).takeIf { it >= 0L },
+                toMs = o.optLong("toMs", -1L).takeIf { it >= 0L }
             )
+            dateLabel = if (galleryState.fromMs != null || galleryState.toMs != null) "Saved range" else null
+            fun names(k: String): Set<String> = o.optJSONArray(k)?.let { a -> (0 until a.length()).mapNotNull { TagLogic.clean(a.optString(it)) }.toSet() } ?: emptySet()
+            tagState = TagFilterState(names("tThemes"), names("tMoods"), names("tExpr"), names("tCustom"), o.optBoolean("untagged", false), o.optBoolean("notAnalysed", false))
             videoState = VideoFilterState(
                 mediaType = MediaTypeFilter.entries.firstOrNull { it.name == o.optString("mediaType") } ?: MediaTypeFilter.ALL,
                 duration = DurationPreset.entries.firstOrNull { it.name == o.optString("duration") } ?: DurationPreset.ANY,
@@ -879,6 +1284,7 @@ class MainActivity : Activity() {
             setOnClickListener { openCollectionDialog("Favourites", favs) }
         }, lp())
 
+        addTripsBlock(col, st)
         col.addView(label("Named collections", 13f, C.muted, true).apply { setPadding(dp(20), dp(22), dp(20), dp(8)) })
         val cols = st.collections()
         if (cols.isEmpty()) col.addView(label("No collections yet. Create one or long-press photos in Library.", 14f, C.text2).apply { setPadding(dp(20), 0, dp(20), dp(12)) })
@@ -1287,13 +1693,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startVideoFaceScan() {
+    private val smileModel = "yunet-landmarks-mouth-ratio-v1"
+
+    /** Quick scan (a few keyframes) or the optional detailed-moments scan (a frame every 2 s). Stop keeps what is done; running it again resumes. */
+    private fun startVideoFaceScan(detailed: Boolean = false) {
         if (scanningVideoFaces) return
         val st = store ?: return
         val src = active ?: return
         if (!src.isLocal) return
-        val todo = st.videosWithoutFaces()
-        if (todo.isEmpty()) { toast("All videos have already been checked"); return }
+        val todo = (if (detailed) st.videosWithoutMoments() else st.videosWithoutFaces()).filter { it.first !in inaccessibleIds }
+        if (todo.isEmpty()) { toast(if (detailed) "All videos already have a detailed analysis" else "All videos have already been checked"); return }
         scanningVideoFaces = true
         cancelVideoFaces = false
         videoFaceDone = 0
@@ -1306,10 +1715,17 @@ class MainActivity : Activity() {
                 val engine = Engine.get(applicationContext)
                 for ((vidId, _, durMs) in todo) {
                     if (cancelVideoFaces) break
-                    val faces = localVideoFaces(this, vidId, durMs, engine, maxFrames = 6) { cancelVideoFaces }
-                    if (faces.isNotEmpty()) {
-                        st.replaceFaces(vidId, faces)
-                        facesAdded += faces.size
+                    val scan = localVideoScan(this, vidId, durMs, engine, if (detailed) 90 else 6, if (detailed) 2_000L else null) { cancelVideoFaces }
+                    if (cancelVideoFaces) break   // a half-read clip is thrown away so the next run does it in full
+                    if (scan.faces.isNotEmpty()) { st.replaceFaces(vidId, scan.faces); facesAdded += scan.faces.size }
+                    if (scan.framesRead > 0) {
+                        st.markAnalysed(vidId, "faces", if (scan.faces.isEmpty()) "noface" else "done")   // "no face" is a result, not a reason to scan again
+                        if (detailed || smileOn) {
+                            st.replaceObservations(vidId, scan.observations, smileModel)
+                            if (smileOn) suggestSmiles(st, vidId, scan.observations, durMs, if (detailed) VideoLogic.sampleGapMs(durMs, 2_000L, 90) else ((durMs ?: 6_000L) / 5L))
+                            st.markAnalysed(vidId, "expression", if (scan.observations.isEmpty()) "noface" else "done")
+                        }
+                        if (detailed) st.markAnalysed(vidId, "moments", "done")
                     }
                     videoFaceDone++
                     val doneNow = videoFaceDone
@@ -1324,13 +1740,24 @@ class MainActivity : Activity() {
                 scanningVideoFaces = false
                 runOnUiThread {
                     stopService(Intent(this, ScanService::class.java))
-                    people = null
-                    toast(if (cancelVideoFaces) "Video face scan stopped ($facesAdded faces found)" else "Video scan done: $facesAdded faces found across ${todo.size} videos")
+                    people = null; tagsDirty = true
+                    toast(if (cancelVideoFaces) "Video scan stopped. Run it again to continue ($facesAdded faces found)" else "Video scan done: $facesAdded faces found across ${todo.size} videos")
                     if (currentTab == Tab.FIND) showTab(Tab.FIND)
                     if (refs.isNotEmpty()) runMatch()
                 }
             }
         }.start()
+    }
+
+    /** PROTOTYPE: turns wider-mouth moments into reviewable suggestions. Never changes results until the user accepts. */
+    private fun suggestSmiles(st: Store, id: String, obs: List<FaceObservation>, durMs: Long?, gapMs: Long) {
+        st.clearSuggestionsFor(id)
+        val blocked = st.smileRangesBlocked(id)
+        val rev = st.revisionOf(id)
+        SmileLogic.smileRanges(obs, smileSensitivity, durMs, gapMs).forEach { r ->
+            if (blocked.none { it.first <= r.last && r.first <= it.last })
+                st.addTag(id, TagKind.EXPRESSION, "Smiling", r.first, r.last, TagState.SUGGESTED, "model", smileModel, rev)
+        }
     }
 
     private fun takeSelfie() {
@@ -1891,12 +2318,17 @@ class MainActivity : Activity() {
             },
             onEditVideo = { h ->
                 val dur = itemMeta[h.id]?.durationMs ?: 0L
-                VideoEditorDialog(this, h, dur, itemMeta[h.id]?.sizeBytes).show()
+                VideoEditorDialog(this, h, dur, itemMeta[h.id]?.sizeBytes) { s0, e0 -> showMomentSheet(h, s0, e0) }.show()
             },
             onPlayVideo = { h ->
                 VideoPlayerDialog(this, h, itemMeta[h.id]).show()
             },
-            videoDurationOf = { id -> itemMeta[id]?.durationMs }
+            videoDurationOf = { id -> itemMeta[id]?.durationMs },
+            tagSummary = { id -> TagLogic.summary(store?.tagsOf(id).orEmpty()) },
+            onEditTags = { h -> showTagSheet(listOf(h.id)) { tagsDirty = true; if (currentTab == Tab.LIBRARY) showTab(Tab.LIBRARY) } },
+            momentsOf = { id -> store?.momentsOf(id).orEmpty() },
+            onPlayMoment = { h, at -> VideoPlayerDialog(this, h, itemMeta[h.id], null, at).show() },
+            onDeleteMoment = { mid -> store?.deleteMoment(mid); tagsDirty = true }
         )
         val pv = PhotoViewer(this, items, startId, review, cb)
         photoViewer = pv

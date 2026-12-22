@@ -43,7 +43,8 @@ class VideoEditorDialog(
     private val activity: Activity,
     private val hit: Hit,
     private val durationMs: Long,
-    private val sourceSizeBytes: Long? = null
+    private val sourceSizeBytes: Long? = null,
+    private val onMoment: ((startMs: Long, endMs: Long) -> Unit)? = null
 ) {
     private val cancelFlag = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
@@ -192,6 +193,12 @@ class VideoEditorDialog(
             }
         }
         box.addView(playSelBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(10) })
+        onMoment?.let { save ->
+            box.addView(activity.button("Save range as moment", "plus", Look.QUIET) {
+                if (endMs - startMs < 500L) android.widget.Toast.makeText(activity, "Pick a range of at least half a second", android.widget.Toast.LENGTH_SHORT).show()
+                else save(startMs, endMs)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(8) })
+        }
 
         val muteRow = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL

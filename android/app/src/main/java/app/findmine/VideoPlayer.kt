@@ -36,7 +36,8 @@ class VideoPlayerDialog(
     private val activity: Activity,
     private val hit: Hit,
     private val meta: ItemMeta?,
-    private val onOpenDetails: (() -> Unit)? = null
+    private val onOpenDetails: (() -> Unit)? = null,
+    private val startAtMs: Long = 0L
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var dialog: Dialog? = null
@@ -131,6 +132,7 @@ class VideoPlayerDialog(
             mediaPlayer = mp
             seek.max = mp.duration.coerceAtLeast(1)
             timeView.text = "0:00 / ${VideoLogic.formatDuration(mp.duration.toLong())}"
+            if (startAtMs > 0L) vv.seekTo(startAtMs.coerceAtMost(mp.duration.toLong()).toInt())
             vv.start()
             handler.post(tick)
         }

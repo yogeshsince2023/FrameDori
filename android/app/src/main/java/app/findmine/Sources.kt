@@ -102,29 +102,42 @@ fun localVideoMetaAndThumb(ctx: Context, uri: String, name: String): Pair<ItemMe
     meta to thumb
 }.getOrNull()
 
-/** Samples keyframes from a local video and returns deduplicated faces found using the same YuNet+SFace engine. */
-fun localVideoFaces(
+/** Result of one video scan: the distinct people seen (for People / Find me) and the main face at each sampled time. */
+class VideoScan(val faces: List<Face>, val observations: List<FaceObservation>, val framesRead: Int)
+
+/**
+ * Samples a local video and finds faces with the same YuNet+SFace engine. With [intervalMs] set it samples evenly
+ * (the optional "Detailed moments" scan); otherwise it takes a few keyframes as before.
+ */
+fun localVideoScan(
     ctx: Context,
     uri: String,
     durationMs: Long?,
     engine: Engine,
     maxFrames: Int = 6,
+    intervalMs: Long? = null,
     isCancelled: () -> Boolean = { false }
-): List<Face> = runCatching {
-    val timestamps = VideoLogic.sampleTimestampsUs(durationMs, maxFrames)
+): VideoScan = runCatching {
+    val timestamps = if (intervalMs != null) VideoLogic.intervalTimestampsUs(durationMs, intervalMs, maxFrames) else VideoLogic.sampleTimestampsUs(durationMs, maxFrames)
+    val option = if (intervalMs != null) android.media.MediaMetadataRetriever.OPTION_CLOSEST else android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
     val r = android.media.MediaMetadataRetriever()
     val kept = ArrayList<Face>()
+    val obs = ArrayList<FaceObservation>()
+    var frames = 0
     try {
         r.setDataSource(ctx, Uri.parse(uri))
         for (tUs in timestamps) {
             if (isCancelled()) break
-            val raw = r.getFrameAtTime(tUs, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: continue
+            val raw = r.getFrameAtTime(tUs, option) ?: continue
+            frames++
             val longSide = maxOf(raw.width, raw.height)
             val frame = if (longSide > 1280) {
                 Bitmap.createScaledBitmap(raw, raw.width * 1280 / longSide, raw.height * 1280 / longSide, true)
             } else raw
             try {
-                for (f in engine.faces(frame)) {
+                val found = engine.faces(frame)
+                found.firstOrNull()?.let { obs.add(FaceObservation(tUs / 1000L, it.mouth, it.front)) }
+                for (f in found) {
                     // Keep the clearest face per distinct person in this video.
                     val dupIdx = kept.indexOfFirst { dot(it.feature, f.feature) >= 0.72f }
                     if (dupIdx < 0) kept.add(f)
@@ -138,8 +151,18 @@ fun localVideoFaces(
     } finally {
         runCatching { r.release() }
     }
-    kept
-}.getOrDefault(emptyList())
+    VideoScan(kept, obs, frames)
+}.getOrDefault(VideoScan(emptyList(), emptyList(), 0))
+
+/** Samples keyframes from a local video and returns deduplicated faces found using the same YuNet+SFace engine. */
+fun localVideoFaces(
+    ctx: Context,
+    uri: String,
+    durationMs: Long?,
+    engine: Engine,
+    maxFrames: Int = 6,
+    isCancelled: () -> Boolean = { false }
+): List<Face> = localVideoScan(ctx, uri, durationMs, engine, maxFrames, null, isCancelled).faces
 
 /** Reads lightweight local photo metadata for sorting, filtering, and size estimates. */
 fun localItemMeta(ctx: Context, uri: String, name: String, ratio: Float? = null): ItemMeta? = runCatching {
