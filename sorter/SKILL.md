@@ -1,6 +1,6 @@
 ---
 name: media-autofilter
-description: Sort, filter and edit raw videos and photos locally. Groups people by face; sorts by platform shape (Reels, Shorts, TikTok, Instagram feed, YouTube, Facebook, LinkedIn) into the platform folders the user made (instagram, facebook, youtube...); filters by person, ratio, orientation, resolution, length, audio, people count and date; edits videos for posting with face-aimed crop, word-by-word captions, hook text, music, post caption and hashtags. Use when the user names a raw/footage folder or says: "set up media-autofilter", "sort my videos into the instagram/youtube folders", "find all clips of Priya", "videos that fit Instagram", "facebook only takes 16:9", "organize by person", "add captions and music to these reels", "make this ready for instagram".
+description: Sort, filter and edit raw videos and photos locally. Groups people by face; sorts by platform shape (Reels, Shorts, TikTok, Instagram feed, YouTube, Facebook, LinkedIn) into the platform folders the user made (instagram, facebook, youtube...); filters by person, ratio, orientation, resolution, length, audio, people count and date; edits videos for posting with face-aimed crop, word-by-word captions, hook text, music, post caption and hashtags. Use when the user names a raw/footage folder or says: "set up media-autofilter", "sort my videos into the instagram/youtube folders", "find all clips of Priya", "videos that fit Instagram", "facebook only takes 16:9", "organize by person", "add captions and music to these reels", "make this ready for instagram", "tag the calm clips", "plan a 30-second reel from these", "mark the best moment in this video".
 ---
 
 
@@ -207,6 +207,31 @@ After copying, reply with each folder as a clickable link (its `path`), its `cop
 - Videos are checked at the first frame and then about every 2 seconds. Photos are checked at up to 2400 px on the long side. Backs of heads and faces smaller than about 24 px are not used. Side views only join a person who is also seen from the front. So someone seen only in profile, only for a moment, or tiny in a crowd shot may be missing. Say so when the user asks for "all" photos of someone.
 - If one person shows up as two groups, merge them. If a group mixes two people, tell the user. There is no split command yet, so leave that group out of filters.
 - Faces are personal data. Keep libraries per client. Do not copy portraits outside the project unless the user asks.
+
+## Tags, moments and shot plans
+
+For "plan a 30-second reel from these clips", "mark the best part of this video", "tag the calm clips". Nothing here edits or moves a video. It keeps the user's own marks in the folder's library and writes a plan: which part of which clip, in what order, and why. The plan is the same file the Android app writes (`framedori.shotplan`, version 1).
+
+```bash
+RUN cli.py tag "<folder>" "<file>" --add Calm --add "Street food"          # group is picked from the name; --group to force one
+RUN cli.py tag "<folder>" "<file>" --add Beach --start 4 --end 9.5         # a tag for part of the clip (seconds)
+RUN cli.py tag "<folder>" "<file>" --remove Calm
+RUN cli.py moment "<folder>" "<file>" --start 8 --end 11 --label "waves"   # a marked moment; no flags = list, --delete ID
+RUN cli.py shots "<folder>" --dest 9:16,16:9 --seconds 30 --mood Calm      # prints the plan; also takes the filters from Filters below
+RUN cli.py shots "<folder>" --dest 9:16 --json "<out>/plan.json" --csv "<out>/plan.csv"   # --overwrite to replace
+RUN cli.py shots-check "<folder>" "<out>/plan.json"                         # does a plan still fit the files here?
+```
+
+- Groups: `theme`, `mood`, `expression`, `custom`. Within one group a clip matches any listed name; across groups it must match all. Only the user's own (confirmed) tags count.
+- **Tags are the user's.** Do not invent a mood, theme or facial expression for a clip. If the user asks you to suggest tags from what you can see, say they are your suggestions and add them only after the user agrees.
+- A plan is bookkeeping, not an editor's taste: rows are ranked by marked moments, tags, shape fit (`fits 9:16 natively`), audio and resolution, and every row says why. It never claims a shot is "best". If the footage is too short it says `Short by N s`: tell the user, do not pad it.
+- Every clip must be scanned first (`scan`), and `file` must be a path `find` shows. Plans use videos only.
+- The JSON and CSV use paths relative to the folder (never `C:\...`), and no face data. They are safe to share. Open the CSV in Excel: it has a byte-order mark so Hindi names show correctly.
+- `shots-check` before cutting from a plan that came from somewhere else (the phone, a colleague). It reports `missing`, `ambiguous`, `out_of_range` and `invalid` shots and never changes anything. Do not rename or move files to make it pass: tell the user which files are missing.
+- A shot's `in_ms`/`out_ms` can be turned into an `edit.py` plan (`trim` in seconds) one shot at a time. There is no automatic joining of shots yet.
+- Not available: trips, expression detection on this PC, and any link to Drive, Notion, Buffer or a video-editing service. If the user wants the plan elsewhere, hand over the JSON or CSV file.
+- **Where to put plans.** Write them to a folder of their own, for example `<project>/plans/<title>-<date>.json`, never inside the raw footage folder and never into a shared Google Drive folder the user did not make for it (the raw folder is the source of truth and a shared folder is not ours to write to). To share, the user copies the file. A plan from the phone is imported the same way: put it in that folder and run `shots-check` against the footage folder.
+- **Interface version.** The plan file says `"schema": "framedori.shotplan", "version": 1`. `shots-check` refuses a newer version instead of guessing. If a later version adds a field, older readers must ignore fields they do not know and never drop the ones they do.
 
 ## Google Drive and other cloud folders
 

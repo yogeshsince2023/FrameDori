@@ -57,7 +57,9 @@ data class GalleryFilterState(
     val orientation: OrientationFilter = OrientationFilter.ALL,
     val format: FormatFilter = FormatFilter.ALL,
     val sort: SortOrder = SortOrder.NEWEST,
-    val folder: String? = null
+    val folder: String? = null,
+    val fromMs: Long? = null,
+    val toMs: Long? = null
 ) {
     fun activeCount(shapeActive: Boolean): Int {
         var c = 0
@@ -66,6 +68,7 @@ data class GalleryFilterState(
         if (orientation != OrientationFilter.ALL) c++
         if (format != FormatFilter.ALL) c++
         if (folder != null) c++
+        if (fromMs != null || toMs != null) c++
         return c
     }
 
@@ -99,6 +102,7 @@ object GalleryLogic {
         }
 
         if (state.folder != null && meta?.folder != state.folder) return false
+        if (!DateLogic.matches(meta?.dateMs, state.fromMs, state.toMs)) return false
         return true
     }
 

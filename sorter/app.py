@@ -8,6 +8,7 @@ from threading import Event, Thread
 import os
 import shutil
 import sys
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -273,6 +274,7 @@ class LibraryWindow:
     def background(self,job,work):
         self.busy=True
         self.job=job
+        self.live=time.monotonic()
         self.stop.clear()
         self.issues=[]
         self.buttons()
@@ -466,7 +468,13 @@ class LibraryWindow:
         try:
             while True:
                 kind,value=self.events.get_nowait()
-                if kind=="progress": self.status.set(value)
+                if kind=="progress":
+                    self.status.set(value)
+                    if self.busy and self.job=="scan" and self.db and time.monotonic()-self.live>30:
+                        self.live=time.monotonic()
+                        keep=self.videos.selection()   # show files as they are scanned, without losing the user's place
+                        self.refresh_videos(reset=False)
+                        self.videos.selection_set([i for i in keep if self.videos.exists(i)])
                 elif kind=="sorted":
                     window,show,answer,dry,widgets=value
                     if window.winfo_exists():

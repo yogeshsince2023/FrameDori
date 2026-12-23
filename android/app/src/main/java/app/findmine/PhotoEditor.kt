@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
@@ -11,6 +12,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
@@ -82,19 +84,24 @@ class PhotoEditorDialog(
         })
         root.addView(top)
 
-        // Preview area
+        // Preview area with loading indicator
+        val previewBox = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
         preview = ImageView(activity).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(Color.BLACK)
             setOnClickListener {
+                if (sourceBitmap == null) return@setOnClickListener
                 showOriginal = !showOriginal
                 renderPreview()
                 Toast.makeText(activity, if (showOriginal) "Original preview" else "Edited preview", Toast.LENGTH_SHORT).show()
             }
         }
-        root.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        val loadingSpinner = android.widget.ProgressBar(activity).apply { isIndeterminate = true }
+        previewBox.addView(preview, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        previewBox.addView(loadingSpinner, FrameLayout.LayoutParams(activity.dp(32), activity.dp(32), Gravity.CENTER))
+        root.addView(previewBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
 
-        infoLine = activity.label("Tap preview for Before / After · Original is never changed", 12f, C.muted).apply {
+        infoLine = activity.label("Loading photo…", 12f, C.muted).apply {
             gravity = Gravity.CENTER; setPadding(activity.dp(12), activity.dp(6), activity.dp(12), activity.dp(6))
             setBackgroundColor(C.surface)
         }
@@ -197,9 +204,14 @@ class PhotoEditorDialog(
         d.show()
 
         Thread {
-            val bmp = loadBitmap(1000)
+            val bmp = runCatching { loadBitmap(1000) }.getOrNull()
             activity.runOnUiThread {
-                if (bmp == null) { Toast.makeText(activity, "Could not load photo to edit", Toast.LENGTH_SHORT).show(); d.dismiss(); return@runOnUiThread }
+                loadingSpinner.visibility = View.GONE
+                if (bmp == null) {
+                    Toast.makeText(activity, "Could not load photo to edit (format unsupported or unavailable)", Toast.LENGTH_LONG).show()
+                    d.dismiss()
+                    return@runOnUiThread
+                }
                 sourceBitmap = bmp
                 renderPreview()
             }
@@ -261,12 +273,21 @@ class PhotoEditorDialog(
         return result
     }
 
+    /** Long side of the original in pixels (read from the header only), or null when it cannot be read. */
+    private fun originalLongSide(): Int? = runCatching {
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        activity.contentResolver.openInputStream(Uri.parse(hit.id))!!.use { BitmapFactory.decodeStream(it, null, b) }
+        maxOf(b.outWidth, b.outHeight).takeIf { it > 0 }
+    }.getOrNull()
+
     private fun saveCopy() {
         val state = history.current
         Toast.makeText(activity, "Saving edited copy…", Toast.LENGTH_SHORT).show()
         Thread {
             val msg = try {
                 val hi = loadBitmap(3200) ?: sourceBitmap ?: throw IOException("Could not load source")
+                val fullSide = originalLongSide()
+                val reduced = fullSide != null && maxOf(hi.width, hi.height) < fullSide
                 val out = applyRecipe(hi, state)
                 val name = EditMath.editedFilename(hit.name, state.format)
                 val values = ContentValues().apply {
@@ -283,9 +304,12 @@ class PhotoEditorDialog(
                 }
                 activity.contentResolver.openOutputStream(uri)?.use { out.compress(compressFmt, state.quality, it) }
                     ?: throw IOException("Write failed")
-                "Saved $name to Pictures/Find My Photos"
+                "Saved $name (${out.width}×${out.height} px) to Pictures/Find My Photos" +
+                    if (reduced) ". The original is $fullSide px on its long side; photos that large are saved smaller to fit in memory." else ""
             } catch (e: Exception) {
                 "Save failed: ${e.message ?: "unknown error"}"
+            } catch (e: OutOfMemoryError) {
+                "Save failed: this photo is too large for the phone's memory. Nothing was written."
             }
             activity.runOnUiThread {
                 onSaved(msg)

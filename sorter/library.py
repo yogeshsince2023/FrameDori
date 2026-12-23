@@ -82,7 +82,18 @@ CREATE INDEX IF NOT EXISTS face_video ON face(video);
 CREATE TABLE IF NOT EXISTS appearance(
  video INTEGER REFERENCES video ON DELETE CASCADE, person INTEGER REFERENCES person,
  PRIMARY KEY(video,person));
+CREATE TABLE IF NOT EXISTS media_tag(
+ path TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+ start_ms INTEGER NOT NULL DEFAULT -1, end_ms INTEGER NOT NULL DEFAULT -1,
+ state TEXT NOT NULL DEFAULT 'confirmed', origin TEXT NOT NULL DEFAULT 'manual',
+ PRIMARY KEY(path,kind,name,start_ms,end_ms));
+CREATE TABLE IF NOT EXISTS moment(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+ label TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS moment_path ON moment(path);
 """
+# media_tag and moment are keyed by file path, not by video.id: a re-scan of a changed file re-inserts its video row,
+# and a foreign key would wipe the user's tags with it. Tags of files that no longer exist are left alone.
 # Added later; filled without re-reading old photos. `sharp`/`bright` come from a video's sampled frames.
 EXTRA_COLUMNS = (("fingerprint", "TEXT"), ("sharp", "REAL"), ("bright", "REAL"))
 LOW_BRIGHT = 25     # a clip whose frames average darker than this (0-255) is treated as black / unusable

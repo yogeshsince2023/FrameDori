@@ -59,9 +59,9 @@ class PhotoLogicTest {
 
     @Test
     fun mediaCountTextAndVideoExportRoutingRegression() {
-        assertEquals("1 video of 13 media files", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, null))
-        assertEquals("2 videos of 13 media files", PhotoLogic.mediaCountText(2, 13, MediaTypeFilter.VIDEOS, null))
-        assertEquals("12 photos of 13 media files", PhotoLogic.mediaCountText(12, 13, MediaTypeFilter.PHOTOS, null))
+        assertEquals("1 of 13 videos", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, null))
+        assertEquals("2 of 13 videos", PhotoLogic.mediaCountText(2, 13, MediaTypeFilter.VIDEOS, null))
+        assertEquals("12 of 13 photos", PhotoLogic.mediaCountText(12, 13, MediaTypeFilter.PHOTOS, null))
         assertEquals("13 items", PhotoLogic.mediaCountText(13, 13, MediaTypeFilter.ALL, null))
         assertEquals("1 of 13 videos fit 9:16", PhotoLogic.mediaCountText(1, 13, MediaTypeFilter.VIDEOS, "9:16"))
         assertEquals("2 of 2 videos fit 9:16", PhotoLogic.mediaCountText(2, 2, MediaTypeFilter.VIDEOS, "9:16"))
@@ -80,5 +80,29 @@ class PhotoLogicTest {
         assertEquals("video/*", PhotoLogic.shareMimeForBatch(listOf(vid)) { PhotoLogic.isVideoFile(it.name, it.id) })
         assertEquals("image/*", PhotoLogic.shareMimeForBatch(listOf(pic)) { PhotoLogic.isVideoFile(it.name, it.id) })
         assertEquals("*/*", PhotoLogic.shareMimeForBatch(listOf(vid, pic)) { PhotoLogic.isVideoFile(it.name, it.id) })
+    }
+
+    @Test
+    fun android14PartialPermissionIsNotTreatedAsFullVideoAccess() {
+        // Exact bug from V2142: READ_MEDIA_VIDEO revoked while USER_SELECTED stays true.
+        val revokedVideo = PhotoLogic.resolveMediaAccess(
+            sdkInt = 34,
+            imagesGranted = true,
+            videoGranted = false,
+            userSelectedGranted = true,
+            legacyStorageGranted = false
+        )
+        assertTrue(revokedVideo.fullImages)
+        assertFalse("revoked video must NOT report full video access", revokedVideo.fullVideos)
+        assertTrue(revokedVideo.partialSelected)
+        assertFalse("must trigger Limited media access card", revokedVideo.hasFullMediaAccess)
+        assertTrue(revokedVideo.isLimited)
+
+        val full = PhotoLogic.resolveMediaAccess(34, imagesGranted = true, videoGranted = true, userSelectedGranted = true, legacyStorageGranted = false)
+        assertTrue(full.hasFullMediaAccess)
+        assertFalse(full.isLimited)
+
+        val legacy = PhotoLogic.resolveMediaAccess(31, imagesGranted = false, videoGranted = false, userSelectedGranted = false, legacyStorageGranted = true)
+        assertTrue(legacy.hasFullMediaAccess)
     }
 }

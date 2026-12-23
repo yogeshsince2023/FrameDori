@@ -39,6 +39,16 @@ data class VideoFilterState(
         if (minFps != null) c++
         return c
     }
+
+    /** Count of video attribute filters shown inside the Filters sheet (excludes mediaType tab). */
+    fun sheetActiveCount(): Int {
+        var c = 0
+        if (duration != DurationPreset.ANY) c++
+        if (resolution != ResolutionPreset.ANY) c++
+        if (audio != AudioFilter.ANY) c++
+        if (minFps != null) c++
+        return c
+    }
 }
 
 object VideoLogic {
@@ -89,5 +99,40 @@ object VideoLogic {
         if (width == null || height == null || width <= 0 || height <= 0) return null
         val quarter = (rotationDeg % 180) != 0
         return if (quarter) height.toFloat() / width else width.toFloat() / height
+    }
+
+    /**
+     * Picks evenly spaced keyframe timestamps (microseconds) for periodic video face sampling.
+     * Avoids checking every frame to preserve battery and scan speed.
+     */
+    fun sampleTimestampsUs(durationMs: Long?, maxFrames: Int = 6): List<Long> {
+        if (durationMs == null || durationMs <= 0L || maxFrames <= 0) return listOf(0L)
+        if (durationMs < 2_000L) return listOf(0L, durationMs * 500L).distinct()
+        val count = when {
+            durationMs < 10_000L -> minOf(maxFrames, 4)
+            durationMs < 60_000L -> minOf(maxFrames, 6)
+            else -> minOf(maxFrames, 8)
+        }.coerceAtLeast(1)
+        val startMs = 300L.coerceAtMost(durationMs / 4L)
+        val endMs = (durationMs - 300L).coerceAtLeast(startMs)
+        if (count == 1 || endMs <= startMs) return listOf(startMs * 1000L)
+        val step = (endMs - startMs).toDouble() / (count - 1)
+        return (0 until count).map { i -> ((startMs + step * i).toLong()) * 1000L }.distinct()
+    }
+
+    /** Detailed moments: a frame every [intervalMs], capped at [maxFrames] so a very long clip cannot run for hours. Times are in microseconds. */
+    fun intervalTimestampsUs(durationMs: Long?, intervalMs: Long = 2_000L, maxFrames: Int = 90): List<Long> {
+        if (durationMs == null || durationMs <= 0L) return listOf(0L)
+        val startMs = 300L.coerceAtMost(durationMs / 4L)
+        val endMs = (durationMs - 300L).coerceAtLeast(startMs)
+        val count = ((endMs - startMs) / intervalMs + 1).toInt().coerceIn(1, maxFrames)
+        val step = if (count <= 1) 0.0 else (endMs - startMs).toDouble() / (count - 1)
+        return (0 until count).map { i -> ((startMs + step * i).toLong()) * 1000L }.distinct()
+    }
+
+    /** Real gap between detailed samples, used to merge nearby smiles. */
+    fun sampleGapMs(durationMs: Long?, intervalMs: Long = 2_000L, maxFrames: Int = 90): Long {
+        val ts = intervalTimestampsUs(durationMs, intervalMs, maxFrames)
+        return if (ts.size < 2) intervalMs else ((ts[1] - ts[0]) / 1000L).coerceAtLeast(500L)
     }
 }

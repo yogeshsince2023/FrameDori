@@ -11,6 +11,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -43,7 +44,8 @@ class VideoEditorDialog(
     private val activity: Activity,
     private val hit: Hit,
     private val durationMs: Long,
-    private val sourceSizeBytes: Long? = null
+    private val sourceSizeBytes: Long? = null,
+    private val onMoment: ((startMs: Long, endMs: Long) -> Unit)? = null
 ) {
     private val cancelFlag = AtomicBoolean(false)
     private val handler = Handler(Looper.getMainLooper())
@@ -142,7 +144,7 @@ class VideoEditorDialog(
                 if (fromUser) seekThrottled(videoView, startMs)
             }
             override fun onStartTrackingTouch(s: SeekBar?) { playingRange = false; runCatching { videoView.pause() } }
-            override fun onStopTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) { seekExact(videoView, startMs) }
         })
         endSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
@@ -152,7 +154,7 @@ class VideoEditorDialog(
                 if (fromUser) seekThrottled(videoView, endMs)
             }
             override fun onStartTrackingTouch(s: SeekBar?) { playingRange = false; runCatching { videoView.pause() } }
-            override fun onStopTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) { seekExact(videoView, endMs) }
         })
 
         box.addView(startLabel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(8) })
@@ -169,7 +171,8 @@ class VideoEditorDialog(
                 val pos = runCatching { videoView.currentPosition.toLong() }.getOrDefault(0L)
                 if (pos >= endMs) {
                     playingRange = false
-                    runCatching { videoView.pause(); videoView.seekTo(startMs.toInt()) }
+                    runCatching { videoView.pause() }
+                    seekExact(videoView, startMs)
                     playSelText.text = "Play selected"
                 } else {
                     handler.postDelayed(this, 60L)
@@ -184,14 +187,18 @@ class VideoEditorDialog(
             } else {
                 playingRange = true
                 playSelText.text = "Stop preview"
-                runCatching {
-                    videoView.seekTo(startMs.toInt())
-                    videoView.start()
-                }
+                seekExact(videoView, startMs)
+                runCatching { videoView.start() }
                 handler.postDelayed(stopTicker, 60L)
             }
         }
         box.addView(playSelBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(10) })
+        onMoment?.let { save ->
+            box.addView(activity.button("Save range as moment", "plus", Look.QUIET) {
+                if (endMs - startMs < 500L) android.widget.Toast.makeText(activity, "Pick a range of at least half a second", android.widget.Toast.LENGTH_SHORT).show()
+                else save(startMs, endMs)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(8) })
+        }
 
         val muteRow = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -270,6 +277,7 @@ class VideoEditorDialog(
             videoView.setVideoURI(Uri.parse(hit.id))
             videoView.setOnPreparedListener { mp ->
                 mp.isLooping = false
+                previewPlayer = mp
                 runCatching { videoView.seekTo(1) }
             }
         }
@@ -293,6 +301,18 @@ class VideoEditorDialog(
                 runCatching { r.release() }
             }
         }.start()
+    }
+
+    private var previewPlayer: MediaPlayer? = null
+
+    /**
+     * Seek to the frame at [ms]. VideoView.seekTo snaps back to the previous keyframe, which on a clip with
+     * sparse keyframes is seconds early, so "Play selected" would start before the chosen start.
+     * Used when playback starts or a slider is released; dragging keeps the cheaper snapping seek.
+     */
+    private fun seekExact(v: VideoView, ms: Long) {
+        val mp = previewPlayer
+        if (mp != null) runCatching { mp.seekTo(ms, MediaPlayer.SEEK_CLOSEST) } else runCatching { v.seekTo(ms.toInt()) }
     }
 
     private var lastSeekAt = 0L

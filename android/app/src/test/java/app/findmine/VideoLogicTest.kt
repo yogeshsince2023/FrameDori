@@ -38,4 +38,15 @@ class VideoLogicTest {
         assertEquals(9f / 16f, VideoLogic.displayRatio(1920, 1080, 90)!!, 0.001f)
         assertEquals(16f / 9f, VideoLogic.displayRatio(1920, 1080, 0)!!, 0.001f)
     }
+
+    @Test
+    fun sampleTimestampsScalesWithDurationAndCapsFrames() {
+        val short = VideoLogic.sampleTimestampsUs(1_000L)
+        assertEquals(2, short.size)
+        val medium = VideoLogic.sampleTimestampsUs(15_000L)
+        assertTrue(medium.size in 4..6)
+        assertTrue(medium.zipWithNext().all { (a, b) -> b > a })
+        val longClip = VideoLogic.sampleTimestampsUs(300_000L, maxFrames = 6)
+        assertTrue(longClip.size <= 6)
+    }
 }

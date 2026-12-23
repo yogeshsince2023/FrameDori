@@ -124,7 +124,7 @@ object PhotoLogic {
             !filtered -> "$shownCount ${unitFor(shownCount)}"
             shapeName != null -> "$shownCount of $totalCount ${unitFor(totalCount)} fit $shapeName"
             mediaType == MediaTypeFilter.ALL -> "$shownCount of $totalCount ${unitFor(totalCount)}"
-            else -> "$shownCount ${unitFor(shownCount)} of $totalCount media files"
+            else -> "$shownCount of $totalCount ${unitFor(totalCount)}"
         }
     }
 
@@ -154,6 +154,40 @@ object PhotoLogic {
             anyVideo -> "video/*"
             else -> "image/*"
         }
+    }
+
+    /** Resolved media access state, separating full access from Android 14+ partial (user-selected) access. */
+    data class MediaAccessState(
+        val fullImages: Boolean,
+        val fullVideos: Boolean,
+        val partialSelected: Boolean
+    ) {
+        val canReadAnyImages: Boolean get() = fullImages || partialSelected
+        val canReadAnyVideos: Boolean get() = fullVideos || partialSelected
+        val hasFullMediaAccess: Boolean get() = fullImages && fullVideos
+        val isLimited: Boolean get() = !hasFullMediaAccess
+        val canQueryVideosForProbe: Boolean get() = fullVideos
+        val canQueryImagesForProbe: Boolean get() = fullImages
+    }
+
+    fun resolveMediaAccess(
+        sdkInt: Int,
+        imagesGranted: Boolean,
+        videoGranted: Boolean,
+        userSelectedGranted: Boolean,
+        legacyStorageGranted: Boolean
+    ): MediaAccessState = if (sdkInt >= 33) {
+        MediaAccessState(
+            fullImages = imagesGranted,
+            fullVideos = videoGranted,
+            partialSelected = sdkInt >= 34 && userSelectedGranted
+        )
+    } else {
+        MediaAccessState(
+            fullImages = legacyStorageGranted,
+            fullVideos = legacyStorageGranted,
+            partialSelected = false
+        )
     }
 }
 
