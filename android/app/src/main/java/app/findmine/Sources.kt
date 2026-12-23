@@ -202,12 +202,14 @@ fun localRatio(ctx: Context, uri: String): Float? = runCatching {
 }.getOrNull()
 
 /** A phone photo at search size, turned upright. */
-fun localBitmap(ctx: Context, uri: String, max: Int = 1600): Bitmap {
+/** [max] is a floor by default (the result is at least that big, up to twice as big); with [atMost] it is a ceiling. */
+fun localBitmap(ctx: Context, uri: String, max: Int = 1600, atMost: Boolean = false): Bitmap {
     val u = Uri.parse(uri)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     ctx.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
     var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= max) sample *= 2
+    val longSide = maxOf(bounds.outWidth, bounds.outHeight)
+    if (atMost) { while (longSide / sample > max) sample *= 2 } else { while (longSide / (sample * 2) >= max) sample *= 2 }
     var bmp = ctx.contentResolver.openInputStream(u)!!.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) }
         ?: throw java.io.IOException("Not a readable image")
     val turn = runCatching {

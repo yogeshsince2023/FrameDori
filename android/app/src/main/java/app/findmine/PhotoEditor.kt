@@ -37,6 +37,7 @@ class PhotoEditorDialog(
     private val activity: Activity,
     private val hit: Hit,
     private val loadBitmap: (maxSide: Int) -> Bitmap?,
+    private val loadAtMost: (maxSide: Int) -> Bitmap? = loadBitmap,
     private val onSaved: (String) -> Unit
 ) {
     private val history = EditHistory()
@@ -273,20 +274,35 @@ class PhotoEditorDialog(
         return result
     }
 
-    /** Long side of the original in pixels (read from the header only), or null when it cannot be read. */
-    private fun originalLongSide(): Int? = runCatching {
+    /** Width and height of the original in pixels (read from the header only), or null when it cannot be read. */
+    private fun originalSize(): Pair<Int, Int>? = runCatching {
         val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         activity.contentResolver.openInputStream(Uri.parse(hit.id))!!.use { BitmapFactory.decodeStream(it, null, b) }
-        maxOf(b.outWidth, b.outHeight).takeIf { it > 0 }
+        if (b.outWidth > 0 && b.outHeight > 0) b.outWidth to b.outHeight else null
     }.getOrNull()
 
-    private fun saveCopy() {
+    private fun askSmallerCopy(w: Int, h: Int, allowed: Int) {
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Save a smaller copy?")
+            .setMessage("This photo is $w × $h px. This phone's memory only allows an edited copy of about $allowed px on the long side. Your original is not changed.")
+            .setPositiveButton("Save smaller copy") { _, _ -> saveCopy(accepted = true) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveCopy(accepted: Boolean = false) {
         val state = history.current
-        Toast.makeText(activity, "Saving edited copy…", Toast.LENGTH_SHORT).show()
         Thread {
             val msg = try {
-                val hi = loadBitmap(3200) ?: sourceBitmap ?: throw IOException("Could not load source")
-                val fullSide = originalLongSide()
+                val size = originalSize()
+                val fullSide = size?.let { maxOf(it.first, it.second) }
+                val allowed = size?.let { EditMath.exportLongSide(it.first, it.second, Runtime.getRuntime().maxMemory()) }
+                if (!accepted && size != null && fullSide != null && allowed != null && allowed < fullSide) {
+                    activity.runOnUiThread { askSmallerCopy(size.first, size.second, allowed) }
+                    return@Thread
+                }
+                activity.runOnUiThread { Toast.makeText(activity, "Saving edited copy…", Toast.LENGTH_SHORT).show() }
+                val hi = (if (allowed != null) loadAtMost(allowed) else loadBitmap(3200)) ?: sourceBitmap ?: throw IOException("Could not load source")
                 val reduced = fullSide != null && maxOf(hi.width, hi.height) < fullSide
                 val out = applyRecipe(hi, state)
                 val name = EditMath.editedFilename(hit.name, state.format)
@@ -305,7 +321,7 @@ class PhotoEditorDialog(
                 activity.contentResolver.openOutputStream(uri)?.use { out.compress(compressFmt, state.quality, it) }
                     ?: throw IOException("Write failed")
                 "Saved $name (${out.width}×${out.height} px) to Pictures/Find My Photos" +
-                    if (reduced) ". The original is $fullSide px on its long side; photos that large are saved smaller to fit in memory." else ""
+                    if (reduced) ". The original is $fullSide px on its long side; this phone's memory allowed ${maxOf(hi.width, hi.height)} px for this edit." else ""
             } catch (e: Exception) {
                 "Save failed: ${e.message ?: "unknown error"}"
             } catch (e: OutOfMemoryError) {

@@ -37,7 +37,8 @@ class VideoPlayerDialog(
     private val hit: Hit,
     private val meta: ItemMeta?,
     private val onOpenDetails: (() -> Unit)? = null,
-    private val startAtMs: Long = 0L
+    private val startAtMs: Long = 0L,
+    private val endAtMs: Long = 0L
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var dialog: Dialog? = null
@@ -47,6 +48,8 @@ class VideoPlayerDialog(
     private var speedIndex = 1
     private val speeds = floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f)
     private var tracking = false
+    /** A saved moment pauses at its end; 0 = play on. Cleared once the viewer plays or scrubs past the end on purpose. */
+    private var stopAt = if (endAtMs > startAtMs) endAtMs else 0L
 
     fun show() {
         if (!hit.id.startsWith("content://")) {
@@ -123,7 +126,8 @@ class VideoPlayerDialog(
                     seek.progress = p.currentPosition
                     timeView.text = "${VideoLogic.formatDuration(p.currentPosition.toLong())} / ${VideoLogic.formatDuration(p.duration.toLong())}"
                 }
-                if (dialog?.isShowing == true) handler.postDelayed(this, 300)
+                if (stopAt > 0L && p.isPlaying && p.currentPosition >= stopAt) { p.pause(); playBtn.text = "Play" }
+                if (dialog?.isShowing == true) handler.postDelayed(this, if (stopAt > 0L) 100 else 300)
             }
         }
 
@@ -142,7 +146,10 @@ class VideoPlayerDialog(
             true
         }
         playBtn.setOnClickListener {
-            if (vv.isPlaying) { vv.pause(); playBtn.text = "Play" } else { vv.start(); playBtn.text = "Pause" }
+            if (vv.isPlaying) { vv.pause(); playBtn.text = "Play" } else {
+                if (stopAt > 0L && vv.currentPosition >= stopAt) stopAt = 0L   // pressed Play at the end: keep going
+                vv.start(); playBtn.text = "Pause"
+            }
         }
         muteBtn.setOnClickListener {
             muted = !muted
@@ -180,7 +187,15 @@ class VideoPlayerDialog(
                 if (fromUser) timeView.text = "${VideoLogic.formatDuration(p.toLong())} / ${VideoLogic.formatDuration(vv.duration.toLong())}"
             }
             override fun onStartTrackingTouch(s: SeekBar?) { tracking = true }
-            override fun onStopTrackingTouch(s: SeekBar?) { tracking = false; s?.let { vv.seekTo(it.progress) } }
+            override fun onStopTrackingTouch(s: SeekBar?) {
+                tracking = false
+                s?.let {
+                    if (stopAt in 1..it.progress.toLong()) stopAt = 0L   // scrubbed past the end of the moment on purpose
+                    val mp = mediaPlayer
+                    // SEEK_CLOSEST: the default seek lands on the previous keyframe, which can be seconds early
+                    if (mp != null) runCatching { mp.seekTo(it.progress.toLong(), MediaPlayer.SEEK_CLOSEST) } else vv.seekTo(it.progress)
+                }
+            }
         })
 
         d.setOnDismissListener {

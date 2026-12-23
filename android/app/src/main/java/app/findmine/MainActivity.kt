@@ -492,7 +492,12 @@ class MainActivity : Activity() {
 
         if (photos.isNotEmpty() || src.isLocal) {
             head.addView(mediaTypeBar(), lp(10))
-            if (src.isLocal && (!hasFullMediaAccess() || inaccessibleIds.isNotEmpty())) {
+            if (src.isLocal && hasFullMediaAccess() && inaccessibleIds.isNotEmpty()) {
+                // access is full, so these files are gone from the phone (deleted or moved), not hidden by a permission
+                val n = inaccessibleIds.size
+                head.addView(card(label("Items no longer on this phone", 15f, C.text, true),
+                    label("$n indexed item${if (n == 1) "" else "s"} can no longer be opened: deleted or moved since the last scan. Scan again to remove ${if (n == 1) "it" else "them"} from the library.", 12f, C.text2)), lp(10))
+            } else if (src.isLocal && (!hasFullMediaAccess() || inaccessibleIds.isNotEmpty())) {
                 val access = mediaAccess()
                 val hiddenCount = inaccessibleIds.size
                 val title = when {
@@ -1022,7 +1027,7 @@ class MainActivity : Activity() {
             fun act(text: String, color: Int, tap: () -> Unit) = label(text, 13f, color, true).apply {
                 setPadding(dp(12), dp(8), dp(12), dp(8)); background = shape(C.raised, 8); isClickable = true; setOnClickListener { tap() }
             }
-            if (hit != null) acts.addView(act("Play", C.accent) { VideoPlayerDialog(this@MainActivity, hit, itemMeta[hit.id], null, t.startMs).show() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
+            if (hit != null) acts.addView(act("Play", C.accent) { VideoPlayerDialog(this@MainActivity, hit, itemMeta[hit.id], null, t.startMs, t.endMs).show() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
             acts.addView(act("Accept", C.accent) { st.setTagState(t.file, t.kind, t.name, t.startMs, t.endMs, TagState.CONFIRMED); tagsDirty = true; line.visibility = View.GONE }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = dp(6) })
             acts.addView(act("Reject", C.bad) { st.setTagState(t.file, t.kind, t.name, t.startMs, t.endMs, TagState.REJECTED); tagsDirty = true; line.visibility = View.GONE })
             line.addView(acts)
@@ -2314,6 +2319,11 @@ class MainActivity : Activity() {
                         if (h.id.startsWith("content://")) localBitmap(this, h.id, maxSide)
                         else Drive.decode(Drive.original(h.id, k), true)
                     }.getOrNull()
+                }, loadAtMost = { maxSide ->
+                    runCatching {
+                        if (h.id.startsWith("content://")) localBitmap(this, h.id, maxSide, atMost = true)
+                        else Drive.decode(Drive.original(h.id, k), true)
+                    }.getOrNull()
                 }) { store?.recordActivity(h.id, "export") }.show()
             },
             onEditVideo = { h ->
@@ -2327,7 +2337,7 @@ class MainActivity : Activity() {
             tagSummary = { id -> TagLogic.summary(store?.tagsOf(id).orEmpty()) },
             onEditTags = { h -> showTagSheet(listOf(h.id)) { tagsDirty = true; if (currentTab == Tab.LIBRARY) showTab(Tab.LIBRARY) } },
             momentsOf = { id -> store?.momentsOf(id).orEmpty() },
-            onPlayMoment = { h, at -> VideoPlayerDialog(this, h, itemMeta[h.id], null, at).show() },
+            onPlayMoment = { h, from, to -> VideoPlayerDialog(this, h, itemMeta[h.id], null, from, to).show() },
             onDeleteMoment = { mid -> store?.deleteMoment(mid); tagsDirty = true }
         )
         val pv = PhotoViewer(this, items, startId, review, cb)

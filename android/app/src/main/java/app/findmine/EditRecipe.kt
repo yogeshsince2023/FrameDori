@@ -81,6 +81,20 @@ class EditHistory(initial: EditState = EditState()) {
 }
 
 object EditMath {
+    /**
+     * Longest side an edited copy can be saved at without running out of memory: the original's own size when it fits,
+     * otherwise scaled down. About three bitmaps of that size are alive at once (decoded, cropped, result), and the
+     * budget is 70% of the app's heap, so the answer follows the phone instead of a fixed number.
+     */
+    fun exportLongSide(origW: Int, origH: Int, maxMemoryBytes: Long): Int {
+        val long = maxOf(origW, origH)
+        if (origW <= 0 || origH <= 0) return long
+        val budgetPixels = maxMemoryBytes * 7 / 10 / (4L * 3)
+        val pixels = origW.toLong() * origH
+        if (pixels <= budgetPixels) return long
+        return (long * Math.sqrt(budgetPixels.toDouble() / pixels)).toInt().coerceAtLeast(1)
+    }
+
     /** Computes centered crop rectangle (x, y, w, h) inside a source bitmap to match targetRatio. */
     fun centerCropRect(srcW: Int, srcH: Int, targetRatio: Float?): IntArray {
         if (srcW <= 0 || srcH <= 0 || targetRatio == null || targetRatio <= 0f) return intArrayOf(0, 0, srcW.coerceAtLeast(1), srcH.coerceAtLeast(1))

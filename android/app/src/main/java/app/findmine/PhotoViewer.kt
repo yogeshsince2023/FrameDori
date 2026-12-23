@@ -66,7 +66,7 @@ class ViewerCallbacks(
     val tagSummary: (String) -> String = { "" },
     val onEditTags: ((Hit) -> Unit)? = null,
     val momentsOf: (String) -> List<Moment> = { emptyList() },
-    val onPlayMoment: ((Hit, Long) -> Unit)? = null,
+    val onPlayMoment: ((Hit, Long, Long) -> Unit)? = null,
     val onDeleteMoment: ((Long) -> Unit)? = null
 )
 
@@ -727,7 +727,7 @@ class PhotoViewer(
                     val title = VideoEditLogic.formatTimeMs(mo.startMs) + " – " + VideoEditLogic.formatTimeMs(mo.endMs) + if (mo.label.isNotBlank()) "  " + mo.label else ""
                     line.addView(activity.label(title, 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
                     cb.onPlayMoment?.let { play ->
-                        line.addView(activity.label("Play", 13f, C.accent, true).apply { setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8)); isClickable = true; setOnClickListener { d.dismiss(); play(hit, mo.startMs) } })
+                        line.addView(activity.label("Play", 13f, C.accent, true).apply { setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8)); isClickable = true; setOnClickListener { d.dismiss(); play(hit, mo.startMs, mo.endMs) } })
                     }
                     cb.onDeleteMoment?.let { del ->
                         line.addView(activity.label("Remove", 13f, C.bad, true).apply { setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8)); isClickable = true; setOnClickListener { del(mo.id); line.visibility = View.GONE } })
