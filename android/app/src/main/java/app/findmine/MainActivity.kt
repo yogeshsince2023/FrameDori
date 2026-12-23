@@ -1124,7 +1124,7 @@ class MainActivity : Activity() {
         if (inputs.isEmpty()) { toast("No videos here to plan. Select videos, or filter to videos first"); return }
         val (d, box) = sheet()
         box.addView(label("Plan shots", 20f, C.text, true))
-        box.addView(label("${n(inputs.size)} videos. A suggested order from tags, favourites, moments and shape. The plan is a list; no video is edited and nothing leaves this phone until you export.", 13f, C.text2), lp(4, 0))
+        box.addView(label("${n(inputs.size)} videos. A suggested order from tags, favourites, moments and shape. The plan is a list: nothing is edited and nothing leaves this phone until you export it or make a video, and a made video is always a new copy.", 13f, C.text2), lp(4, 0))
         box.addView(sectionTitle("Destinations"))
         val destRow = LinearLayout(this)
         val preview = label("", 12f, C.text)
@@ -1150,6 +1150,10 @@ class MainActivity : Activity() {
         box.addView(Segmented(this, lengths.map { "$it s" }, lengths.indexOf((planTargetMs / 1000L).toInt()).coerceAtLeast(0)) { i -> planTargetMs = lengths[i] * 1000L; refresh() })
         box.addView(previewScroll, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.3f).toInt()).apply { topMargin = dp(12) })
         refresh()
+        box.addView(button("Make video from this plan", null, Look.QUIET) {
+            if (plans.isEmpty()) { toast("Pick a destination"); return@button }
+            d.dismiss(); makePlanVideos(plans)
+        }, lp(12, 0))
         val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
         row.addView(button("Close", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
         row.addView(button("Export CSV + JSON", "download", Look.PRIMARY) {
@@ -1165,9 +1169,7 @@ class MainActivity : Activity() {
         val destinations = Destinations.all.filter { it.name in planDests }
         val target = planTargetMs
         Thread {
-            val readable = inputs.filter { i ->
-                runCatching { contentResolver.query(Uri.parse(i.id), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true }.getOrDefault(false)
-            }
+            val readable = inputs.filter { canRead(it.id) }
             val skipped = inputs.size - readable.size
             val plans = destinations.map { ShotPlanner.build(readable, it, target) }
             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
@@ -1187,6 +1189,60 @@ class MainActivity : Activity() {
                 !ok -> "Could not write the files to Downloads"
                 skipped > 0 -> "Exported to Downloads/Find My Photos ($skipped videos skipped: no access)"
                 else -> "Exported to Downloads/Find My Photos: shot-plan-$stamp.csv and .json"
+            })
+        }.start()
+    }
+
+    private fun canRead(id: String) =
+        runCatching { contentResolver.query(Uri.parse(id), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { it.moveToFirst() } == true }.getOrDefault(false)
+
+    /**
+     * Puts each plan's shots together into a new video in Movies/Find My Photos, one per destination.
+     * Drive items and clips that are no longer readable are left out and counted. The sources are only read.
+     */
+    private fun makePlanVideos(plans: List<ShotPlan>) {
+        val jobs = plans.map { it to ComposeLogic.partsOf(it) }.filter { it.second.isNotEmpty() }
+        if (jobs.isEmpty()) { toast("None of these shots are videos on this phone, so there is nothing to put together"); return }
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        val (d, box) = sheet()
+        d.setCancelable(false)
+        val status = label("Starting…", 14f, C.text2)
+        box.addView(label("Making video", 20f, C.text, true))
+        box.addView(status, lp(8, 0))
+        box.addView(button("Cancel", null, Look.OUTLINE) { cancel.set(true); status.text = "Cancelling…" }, lp(14, 0))
+        showSheet(d, box)
+        Thread {
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+            val saved = ArrayList<String>()
+            var skipped = 0
+            var problem: String? = null
+            for ((i, job) in jobs.withIndex()) {
+                if (cancel.get()) break
+                val (plan, all) = job
+                val shape = ComposeShape.byName(plan.destination.name) ?: continue
+                val parts = all.filter { canRead(it.uri) }
+                skipped += plan.rows.size - parts.size
+                if (parts.isEmpty()) { problem = "None of the videos for ${plan.destination.label} are readable right now"; continue }
+                val temp = java.io.File(cacheDir, "tmp_plan_${System.currentTimeMillis()}.mp4")
+                try {
+                    val made = VideoCompose.render(this, parts, shape, VideoCompose.Fit.CROP, temp, { cancel.get() }) { pct ->
+                        runOnUiThread { status.text = "${plan.destination.label}: $pct% (${i + 1} of ${jobs.size})" }
+                    }
+                    val name = ComposeLogic.planVideoName(plan.destination.name, stamp)
+                    VideoCompose.saveToMovies(this, temp, name) { cancel.get() }
+                    saved += "$name (${made.width}x${made.height})"
+                } catch (e: Exception) {
+                    if (!cancel.get()) problem = "${plan.destination.label}: ${e.message ?: "this phone's video encoder refused the job"}"
+                } finally {
+                    temp.delete()
+                }
+            }
+            runOnUiThread { d.dismiss() }
+            toast(buildString {
+                if (saved.isNotEmpty()) append("Saved to Movies/Find My Photos: ").append(saved.joinToString(", "))
+                else append(if (cancel.get()) "Cancelled" else "No video was made")
+                if (skipped > 0) append(" · $skipped shots skipped (not on this phone or no access)")
+                problem?.let { append(" · ").append(it) }
             })
         }.start()
     }

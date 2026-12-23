@@ -2,7 +2,6 @@ package app.findmine
 
 import android.app.Activity
 import android.app.Dialog
-import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -15,12 +14,12 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -217,6 +216,49 @@ class VideoEditorDialog(
         box.addView(preciseRow)
         box.addView(activity.label("Off = fast lossless copy starting at the previous keyframe, preserving frame timestamps & audio sync.", 12f, C.muted))
 
+        // Reshape and cut-out both go through VideoCompose, which always re-encodes.
+        var removeMiddle = false
+        var shape = ComposeShape.ORIGINAL
+        var focus = 0.5f
+        var wholePicture = false
+        box.addView(activity.label("Reshape and cut out (re-encodes)", 13f, C.accent, true), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(16) })
+        box.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, activity.dp(8), 0, activity.dp(4))
+            addView(activity.label("Remove the selected part, keep the rest", 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(Switch(context).apply { setOnCheckedChangeListener { _, checked -> removeMiddle = checked } })
+        })
+        box.addView(activity.label("Frame as", 14f, C.text), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(8) })
+        val shapeRow = LinearLayout(activity)
+        val positionBox = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        fun drawShapes() {
+            shapeRow.removeAllViews()
+            ComposeShape.entries.forEach { s ->
+                shapeRow.addView(reshapeChip(s.label, s == shape) { shape = s; drawShapes() },
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { rightMargin = activity.dp(6) })
+            }
+            positionBox.visibility = if (shape == ComposeShape.ORIGINAL) View.GONE else View.VISIBLE
+        }
+        drawShapes()
+        box.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(shapeRow) }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(6) })
+        positionBox.addView(activity.label("What to keep when the shape is narrower: left or top, to right or bottom", 12f, C.muted), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(10) })
+        positionBox.addView(SeekBar(activity).apply {
+            max = 100; this.progress = 50
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { focus = p / 100f }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        })
+        positionBox.addView(LinearLayout(activity).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, activity.dp(4), 0, activity.dp(4))
+            addView(activity.label("Keep the whole picture, add black bars", 14f, C.text), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(Switch(context).apply { setOnCheckedChangeListener { _, checked -> wholePicture = checked } })
+        })
+        box.addView(positionBox)
+        box.addView(activity.label("Reshaping or removing a part always re-encodes, so the Precise and Rotation settings are not used then.", 12f, C.muted))
+
         val rotBtn = activity.button("Rotation hint: 0°", null, Look.QUIET) {}
         val rotText = rotBtn.getChildAt(rotBtn.childCount - 1) as TextView
         rotBtn.setOnClickListener { rotation = (rotation + 90) % 360; rotText.text = "Rotation hint: $rotation°" }
@@ -239,6 +281,15 @@ class VideoEditorDialog(
             if (exporting) return@setOnClickListener
             val spec = VideoEditSpec(totalMs, startMs, endMs, mute, rotation)
             if (!spec.isValid) { statusLabel.text = "Pick a valid start/end range"; return@setOnClickListener }
+            val compose = removeMiddle || shape != ComposeShape.ORIGINAL
+            val parts = if (!compose) emptyList() else {
+                val ranges = if (removeMiddle) ComposeLogic.keepAroundRemoval(totalMs, startMs, endMs) else listOf(startMs to endMs)
+                ranges.map { (a, b) -> ComposePart(hit.id, a, b, focus, focus, mute) }
+            }
+            if (compose && parts.isEmpty()) { statusLabel.text = "Nothing would be left. Pick a smaller part to remove"; return@setOnClickListener }
+            val fit = if (wholePicture) VideoCompose.Fit.BARS else VideoCompose.Fit.CROP
+            val removed = removeMiddle
+            val framed = shape
             playingRange = false
             runCatching { videoView.pause() }
             playSelText.text = "Play selected"
@@ -247,11 +298,12 @@ class VideoEditorDialog(
             spinner.visibility = View.VISIBLE
             statusLabel.text = "Exporting…"
             Thread {
-                val res = exportCopy(spec, precise) { pct ->
+                val onPct = { pct: Int ->
                     activity.runOnUiThread {
                         if (!cancelFlag.get()) statusLabel.text = "Exporting… $pct%"
                     }
                 }
+                val res = if (compose) exportComposed(parts, framed, fit, removed, onPct) else exportCopy(spec, precise, onPct)
                 activity.runOnUiThread {
                     exporting = false
                     spinner.visibility = View.GONE
@@ -343,29 +395,7 @@ class VideoEditorDialog(
 
             if (cancelFlag.get()) return "Cancelled"
             val outName = VideoEditLogic.editedVideoName(hit.name, spec.muteAudio)
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, outName)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Find My Photos")
-            }
-            val out = activity.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Not enough storage")
-            try {
-                activity.contentResolver.openOutputStream(out)?.use { os ->
-                    tempOut.inputStream().use { ins ->
-                        val buf = ByteArray(64 * 1024)
-                        while (true) {
-                            if (cancelFlag.get()) throw InterruptedException("Cancelled")
-                            val n = ins.read(buf)
-                            if (n <= 0) break
-                            os.write(buf, 0, n)
-                        }
-                    }
-                } ?: throw IOException("Write failed")
-            } catch (e: Exception) {
-                runCatching { activity.contentResolver.delete(out, null, null) }
-                throw e
-            }
+            saveToMovies(tempOut, outName)
             return "Saved $outName to Movies/Find My Photos (${VideoEditLogic.formatTimeMs(gotMs)}${if (precise) "" else ", fast trim"})"
         } catch (e: Exception) {
             return if (cancelFlag.get()) "Cancelled" else "Export failed: ${e.message ?: "unsupported codec"}" +
@@ -373,6 +403,34 @@ class VideoEditorDialog(
         } finally {
             tempOut.delete()
         }
+    }
+
+    /** Reshape and/or join ranges of this clip into a new copy (VideoCompose). Same checks and the same save as a trim. */
+    private fun exportComposed(parts: List<ComposePart>, shape: ComposeShape, fit: VideoCompose.Fit, removedMiddle: Boolean, onProgress: (Int) -> Unit): String {
+        val tempOut = File(activity.cacheDir, "tmp_compose_${System.currentTimeMillis()}.mp4")
+        try {
+            if (cancelFlag.get()) return "Cancelled"
+            val made = VideoCompose.render(activity, parts, shape, fit, tempOut, { cancelFlag.get() }, onProgress)
+            if (cancelFlag.get()) return "Cancelled"
+            val gotMs = validateExportedVideo(tempOut)
+            if (!VideoEditLogic.durationMatches(made.durationMs, gotMs, 700L))
+                throw IOException("Result is ${VideoEditLogic.formatTimeMs(gotMs)}, expected ${VideoEditLogic.formatTimeMs(made.durationMs)}")
+            val outName = ComposeLogic.editedName(hit.name, shape, removedMiddle)
+            saveToMovies(tempOut, outName)
+            return "Saved $outName to Movies/Find My Photos (${VideoEditLogic.formatTimeMs(gotMs)}, ${made.width}x${made.height})"
+        } catch (e: Exception) {
+            return if (cancelFlag.get()) "Cancelled" else "Export failed: ${e.message ?: "unsupported codec"}"
+        } finally {
+            tempOut.delete()
+        }
+    }
+
+    private fun saveToMovies(tempOut: File, outName: String) = VideoCompose.saveToMovies(activity, tempOut, outName) { cancelFlag.get() }
+
+    private fun reshapeChip(text: String, on: Boolean, tap: () -> Unit) = activity.label(text, 14f, if (on) C.onAccent else C.text2, true).apply {
+        gravity = Gravity.CENTER; minHeight = activity.dp(40); setPadding(activity.dp(14), 0, activity.dp(14), 0)
+        background = activity.shape(if (on) C.accent else C.raised, 20)
+        isClickable = true; isSelected = on; contentDescription = text; setOnClickListener { tap() }; pressable()
     }
 
     /**
