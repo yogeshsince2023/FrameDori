@@ -14,11 +14,17 @@ python sorter/cli.py moment <folder> [<file>] [--start S --end S [--label TEXT]]
 python sorter/cli.py shots  <folder> [filters] [--dest 9:16,16:9] [--seconds 30] [--theme N] [--mood N] [--expression N] [--tag N]
                                    [--json plan.json] [--csv plan.csv] [--overwrite]   (a shot plan from marked moments and tags)
 python sorter/cli.py shots-check <folder> <plan.json>   (does this plan still fit the files here? missing media is reported)
+python sorter/cli.py shots-render <folder> <plan.json> --out file.mp4 [--dest 9:16] [--fit crop|blur] [--overwrite]
+                                   (cut the plan's shots, frame them for the destination, join them into one video)
+python sorter/cli.py smiles <folder> <video> [--sensitivity strict|balanced|loose] [--apply]   (suggest Smiling ranges; prototype)
+python sorter/cli.py trips  <folder> [add TITLE --start YYYY-MM-DD --end YYYY-MM-DD [--notes TEXT]] [delete TITLE|ID]
+                                   (a named run of days; then any filtered command takes --trip TITLE)
 <person> is an id (3) or a name ("Priya"). Run any command with -h for its filters.
 """
 import argparse
 from contextlib import closing
 import json
+import os
 import re
 import shutil
 from pathlib import Path
@@ -27,6 +33,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compose
 import library
 import shotplan
 
@@ -52,7 +59,7 @@ def person_id(db, ref):
 def indexed_file(db, folder, ref):
     path = Path(ref)
     path = (path if path.is_absolute() else folder / path).resolve()
-    row = db.execute("SELECT path, duration FROM video WHERE path=?", (str(path),)).fetchone()
+    row = db.execute("SELECT path, duration, kind FROM video WHERE path=?", (str(path),)).fetchone()
     if not row:
         fail(f"{ref} is not in this folder's library. Run `scan` first, and give the path as `find` shows it.")
     return row
@@ -76,10 +83,17 @@ def filter_args(parser):
     f.add_argument("--people", dest="count", choices=["none", "solo", "group"], help="number of faces found")
     f.add_argument("--since", help="capture date YYYY-MM-DD")
     f.add_argument("--until", help="capture date YYYY-MM-DD (inclusive)")
+    f.add_argument("--trip", help="a trip saved with `trips add` (its days; --since/--until given here win)")
     f.add_argument("--name", help="text the file path contains")
 
 def query(db, a):
     people = [person_id(db, p) for p in a.person]
+    if a.trip:
+        try:
+            first, last = shotplan.trip_range(db, a.trip)
+        except ValueError as bad:
+            fail(str(bad))
+        a.since, a.until = a.since or first, a.until or last
     clause, args = library.where(
         people=people, preset=a.preset, ratio=a.ratio, orientation=a.orientation,
         kind=None if a.kind == "all" else a.kind,
@@ -124,7 +138,8 @@ def main(argv=None):
         return presets_cmd(argv[1:])
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match", "tag", "moment", "shots", "shots-check"):
+    for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match", "tag", "moment", "shots", "shots-check",
+                 "shots-render", "trips", "smiles"):
         s = sub.add_parser(name)
         s.add_argument("folder", type=Path, help="the source folder (its library is kept per folder)")
         if name == "people":
@@ -167,8 +182,24 @@ def main(argv=None):
             s.add_argument("--json", type=Path, dest="json_out", metavar="FILE.json", help="also write the plan as JSON")
             s.add_argument("--csv", type=Path, dest="csv_out", metavar="FILE.csv", help="also write the plan as CSV")
             s.add_argument("--overwrite", action="store_true", help="replace --json/--csv files that already exist")
-        if name == "shots-check":
+        if name in ("shots-check", "shots-render"):
             s.add_argument("plan", type=Path, help="a framedori.shotplan JSON file")
+        if name == "shots-render":
+            s.add_argument("--out", type=Path, required=True, metavar="FILE.mp4", help="the video to write (never one of the sources)")
+            s.add_argument("--dest", help="which plan in the file: " + ", ".join(shotplan.DESTINATIONS) + " (needed when it has several)")
+            s.add_argument("--fit", choices=["crop", "blur"], default="crop",
+                           help="crop = fill the frame, aimed at faces; blur = whole picture on a blurred copy")
+            s.add_argument("--overwrite", action="store_true", help="replace --out if it exists")
+        if name == "smiles":
+            s.add_argument("file", help="an indexed video: its path, or a path relative to the folder")
+            s.add_argument("--sensitivity", choices=list(shotplan.SMILE_DELTAS), default="balanced")
+            s.add_argument("--apply", action="store_true", help="save the result as suggested Smiling tags (default: only show it)")
+        if name == "trips":
+            s.add_argument("action", nargs="?", choices=["list", "add", "delete"], default="list")
+            s.add_argument("ref", nargs="?", help="add: the title; delete: the title or id")
+            s.add_argument("--start", help="first day, YYYY-MM-DD")
+            s.add_argument("--end", help="last day (inclusive), YYYY-MM-DD")
+            s.add_argument("--notes", default="")
         if name in ("find", "export", "sort", "shots"):
             filter_args(s)
         if name == "sort":
@@ -292,12 +323,38 @@ def main(argv=None):
                 "SELECT path FROM video WHERE kind='video' ORDER BY path").fetchall()
             return out([{"file": r["path"], "moments": m} for r in rows if (m := shotplan.moments_of(db, r["path"]))])
 
-        if a.cmd == "shots-check":
+        if a.cmd in ("shots-check", "shots-render"):
             try:
                 doc = json.loads(a.plan.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError) as bad:
                 fail(f"Cannot read {a.plan}: {bad}")
-            return out(shotplan.check(doc, folder, db))
+            if a.cmd == "shots-check":
+                return out(shotplan.check(doc, folder, db))
+            try:
+                return out(compose.render_plan(doc, folder, db, a.out, a.dest, a.fit, a.overwrite,
+                                               lambda msg: print(msg, file=sys.stderr, flush=True)))
+            except (OSError, ValueError, RuntimeError) as bad:
+                fail(str(bad))
+
+        if a.cmd == "smiles":
+            row = indexed_file(db, folder, a.file)
+            if row["kind"] != "video" or not os.path.exists(row["path"]):
+                fail(f"{a.file} is not a video that is still on disk.")
+            return out(shotplan.suggest_smiles(db, Path(row["path"]), round(row["duration"] * 1000) if row["duration"] else None,
+                                               a.sensitivity, library.Matcher(), a.apply))
+
+        if a.cmd == "trips":
+            try:
+                if a.action in ("add", "delete") and not a.ref:
+                    fail(f"trips {a.action} needs a title" + (" or id." if a.action == "delete" else "."))
+                if a.action == "add":
+                    made = shotplan.add_trip(db, a.ref, a.start, a.end, a.notes)
+                    return out({"added": made, "trips": shotplan.trips(db)})
+                if a.action == "delete":
+                    return out({"deleted": shotplan.delete_trip(db, a.ref), "trips": shotplan.trips(db)})
+            except ValueError as bad:
+                fail(str(bad))
+            return out(shotplan.trips(db))
 
         if a.cmd == "shots":
             a.kind = "video"   # plans are for videos

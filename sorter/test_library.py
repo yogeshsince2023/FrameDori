@@ -316,7 +316,175 @@ def check_shotplan():
         weird = {"schema": sp.SCHEMA, "version": 1, "plans": [5, {"shots": 3}, {"shots": [None, {"source_name": 4}, {"source_name": "a.mp4", "in_ms": "0", "out_ms": 5}]}]}
         assert len(sp.check(weird, folder, db)["invalid"]) == 3                          # reported, never raised
 
+def check_subs():
+    import edit
+    w = lambda word, s, e: {"word": word, "start": s, "end": e}
+    words = [w("Hello", 0, .4), w("there", .4, .8), w("friend.", .8, 1.2), w("Next", 3, 3.4), w("line", 3.4, 3.8)]
+    assert edit.cue_time(3661.5, ",") == "01:01:01,500" and edit.cue_time(-1, ".") == "00:00:00.000"
+    srt, n = edit.subtitles(words, "srt")
+    assert n == 2 and srt == ("1\n00:00:00,000 --> 00:00:01,200\nHello there friend.\n\n"
+                              "2\n00:00:03,000 --> 00:00:03,800\nNext line\n\n")
+    vtt, _ = edit.subtitles(words, "vtt")
+    assert vtt.startswith("WEBVTT\n\n00:00:00.000 --> 00:00:01.200\nHello there friend.\n\n") and "\n2\n" not in vtt
+    part, n = edit.subtitles(words, "srt", t0=3.0, t1=4.0)                       # a trimmed clip: times start at 0
+    assert n == 1 and "00:00:00,000 --> 00:00:00,800\nNext line" in part
+    clipped, _ = edit.subtitles(words, "srt", t0=0, t1=1.0)
+    assert "00:00:00,000 --> 00:00:01,000" in clipped                            # a cue never runs past the kept range
+    assert "a -> b" in edit.subtitles([w("a --> b", 0, 1)], "srt")[0]            # a word cannot fake a cue line
+    assert edit.subtitles([], "srt") == ("", 0)
+    try:
+        edit.subtitles(words, "ass")
+        raise AssertionError("unknown format")
+    except ValueError:
+        pass
+
+def check_smiles():
+    import shotplan as sp
+    obs = lambda *r: [(i * 2000, v, True) for i, v in enumerate(r)]
+    # the same vectors as MomentsTest.kt (smile prototype): the phone and the PC must give the same ranges
+    assert sp.smile_ranges(obs(0.7, 0.95, 0.7), "balanced", 20_000, 2000) == []                  # three samples: unclear
+    r = sp.smile_ranges(obs(0.9, 0.9, 0.9, 0.9, 1.05, 0.9), "balanced", 20_000, 2000)
+    assert len(r) == 1 and r[0][0] <= 8000 <= r[0][1]
+    assert len(sp.smile_ranges(obs(0.6, 0.6, 0.6, 0.6, 0.75, 0.6), "balanced", 20_000, 2000)) == 1   # relative to the clip's median
+    assert sp.smile_ranges(obs(0.8, 0.8, 0.8, 0.8, 0.8), "loose", 20_000, 2000) == []
+    two = [(i * 2000, v, True) for i, v in enumerate((.8, .8, .8, .8, .8, .95, .95, .8, .8, .8, .8, .8, .95))]
+    assert sp.smile_ranges(two, "balanced", 25_000, 2000) == [(9000, 13000), (23000, 25000)]       # merged, clipped to the clip
+    assert sp.smile_ranges([(t, v, False) for t, v, _ in obs(.8, .8, .8, .8, 1.1)], "loose", 20_000, 2000) == []   # sideways faces
+    assert abs(sp.mouth_ratio(0, 0, 10, 0, 2.5, 5, 7.5, 5) - 0.5) < 1e-9 and sp.mouth_ratio(1, 1, 1, 1, 0, 0, 1, 0) == -1
+    assert sp.smile_gap_ms(20_000) == 2000 and sp.smile_gap_ms(900_000) == 10_000 and sp.smile_gap_ms(None) == 2000
+    # saving: suggestions are replaced, confirmed tags and ranges stay, nothing else is touched
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(library.SCHEMA)
+    sp.add_tag(db, "a.mp4", "Smiling", "expression", 9000, 13000)
+    sp.add_tag(db, "a.mp4", "Beach")
+    db.execute("INSERT INTO media_tag(path,kind,name,start_ms,end_ms,state,origin) VALUES('a.mp4','expression','Smiling',100,900,'suggested','model')")
+    real = sp.smile_observations
+    sp.smile_observations = lambda *a, **k: (two, 13)
+    try:
+        shown = sp.suggest_smiles(db, "a.mp4", 25_000, "balanced", None, apply=False)
+        assert shown["suggestions"] == [{"start_ms": 23000, "end_ms": 25000}] and not shown["saved"]   # 9-13 s is already confirmed
+        assert [t["start_ms"] for t in sp.tags_of(db, "a.mp4") if t["state"] == "suggested"] == [100]      # a dry run changes nothing
+        sp.suggest_smiles(db, "a.mp4", 25_000, "balanced", None, apply=True)
+    finally:
+        sp.smile_observations = real
+    got = {(t["name"], t["start_ms"], t["state"]) for t in sp.tags_of(db, "a.mp4")}
+    assert got == {("Smiling", 9000, "confirmed"), ("Beach", -1, "confirmed"), ("Smiling", 23000, "suggested")}, got
+    assert sp.tag_filter_ok(sp.tags_of(db, "a.mp4"), {"expression": ["Smiling"]})                     # the confirmed one counts
+    only = [t for t in sp.tags_of(db, "a.mp4") if t["state"] == "suggested"]
+    assert not sp.tag_filter_ok(only, {"expression": ["Smiling"]})                                     # a suggestion never does
+
+def check_trips():
+    import shotplan as sp
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(library.SCHEMA)
+    first = sp.add_trip(db, "  Manali   2026 ", "2026-05-02", "2026-05-09", "snow \n and food")
+    assert sp.trips(db) == [{"id": first, "title": "Manali 2026", "start_day": "2026-05-02", "end_day": "2026-05-09", "notes": "snow and food"}]
+    assert sp.trip_range(db, "manali 2026") == ("2026-05-02", "2026-05-09") == sp.trip_range(db, str(first))   # by title (any case) or id
+    open_end = sp.add_trip(db, "Goa", "2026-12-20", None)
+    assert sp.trip_range(db, "Goa") == ("2026-12-20", None)
+    assert [t["title"] for t in sp.trips(db)] == ["Goa", "Manali 2026"]          # newest first
+    for bad in (dict(title=" "), dict(title="x"), dict(title="x", start="2026-13-01"), dict(title="x", start="05/02/2026"),
+                dict(title="x", start="2026-05-09", end="2026-05-02")):
+        try:
+            sp.add_trip(db, **bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    sp.add_trip(db, "Goa", "2027-01-01", "2027-01-05")
+    try:
+        sp.trip_range(db, "Goa")
+        raise AssertionError("two trips called Goa must not pick one silently")
+    except ValueError as bad:
+        assert "more than one" in str(bad).lower()
+    try:
+        sp.trip_range(db, "nowhere")
+        raise AssertionError("unknown trip")
+    except ValueError:
+        pass
+    # a trip is just a capture-date filter: both ends inclusive, an open end is open
+    for name, kind in library.NEW_COLUMNS:
+        db.execute(f"ALTER TABLE video ADD COLUMN {name} {kind}")
+    for i, day in enumerate(("2026-05-01 23:59:59", "2026-05-02 00:00:00", "2026-05-09 23:59:59", "2026-05-10 00:00:00")):
+        db.execute("INSERT INTO video(path,kind,created) VALUES(?,?,?)", (f"p{i}", "video", day))
+    clause, args = library.where(since="2026-05-02", until="2026-05-09")
+    assert [r["path"] for r in db.execute("SELECT path FROM video" + clause + " ORDER BY path", args)] == ["p1", "p2"]
+    assert sp.delete_trip(db, "manali 2026") == 1 and [t["title"] for t in sp.trips(db)] == ["Goa", "Goa"]
+    assert open_end in {t["id"] for t in sp.trips(db)}
+
+def check_render():
+    """Cut and join real (synthetic) clips: sizes, length, sound, and that nothing but the output is left behind."""
+    import shutil
+    import subprocess
+    import compose
+    import shotplan as sp
+    if not shutil.which("ffmpeg"):
+        print("check_render skipped: ffmpeg is not installed")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve() / "shoot"
+        folder.mkdir()
+        def clip(name, size, tone):
+            cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30:duration=4"]
+            cmd += ["-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:a", "aac"] if tone else []
+            subprocess.run(cmd + ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / name)], check=True, creationflags=library.FLAGS)
+        clip("wide.mp4", "1920x1080", True)
+        clip("tall.mp4", "1080x1920", False)
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript(library.SCHEMA)
+        for name, kind in library.NEW_COLUMNS:
+            db.execute(f"ALTER TABLE video ADD COLUMN {name} {kind}")
+        for name, w, h, audio in (("wide.mp4", 1920, 1080, 1), ("tall.mp4", 1080, 1920, 0)):
+            db.execute("INSERT INTO video(path,width,height,duration,kind,has_audio) VALUES(?,?,?,4.0,'video',?)",
+                       (str(folder / name), w, h, audio))
+        def doc(*shots, dest="9:16"):
+            return {"schema": sp.SCHEMA, "version": 1, "plans": [{"destination": dest, "shots": [
+                {"no": i, "source_name": n, "source_path": n, "in_ms": a, "out_ms": b} for i, (n, a, b) in enumerate(shots, 1)]}]}
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in folder.iterdir()}
+        out = Path(tmp) / "out" / "reel.mp4"
+        res = compose.render_plan(doc(("wide.mp4", 500, 2500), ("tall.mp4", 0, 1500)), folder, db, out, fit="blur")
+        got = library.probe(out)
+        assert (got["width"], got["height"]) == (1080, 1920) and abs(got["duration"] - 3.5) < 0.5 and got["has_audio"], res
+        assert res["shots"] == 2 and res["silent_sources"] == ["tall.mp4"] and Path(res["preview"]).is_file()
+        assert sorted(p.name for p in out.parent.iterdir()) == ["reel.mp4", "reel_preview.jpg"]   # no temp folder, no .part file
+        crop = compose.render_plan(doc(("wide.mp4", 0, 1000), ("tall.mp4", 1000, 2000)), folder, db, Path(tmp) / "out" / "crop.mp4")
+        assert library.probe(Path(crop["output"]))["duration"] > 1.5
+        mute = compose.render_plan(doc(("tall.mp4", 0, 1000)), folder, db, Path(tmp) / "out" / "mute.mp4", fit="blur")
+        assert mute["audio"] == "none" and not library.probe(Path(mute["output"]))["has_audio"]
+        wide = compose.render_plan(doc(("wide.mp4", 0, 1000), dest="16:9"), folder, db, Path(tmp) / "out" / "wide.mp4", fit="blur")
+        assert wide["pixels"] == "1920x1080"
+        assert {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in folder.iterdir()} == before   # sources untouched
+        # refusals leave nothing behind
+        for bad, expect in ((dict(target=out), "already exists"), (dict(target=folder / "wide.mp4", overwrite=True), "overwrite one of the source"),
+                            (dict(target=Path(tmp) / "x.mov"), ".mp4")):
+            try:
+                compose.render_plan(doc(("wide.mp4", 0, 1000)), folder, db, **bad)
+                raise AssertionError(bad)
+            except ValueError as err:
+                assert expect in str(err), err
+        for broken, expect in ((doc(("gone.mp4", 0, 1000)), "missing"), (doc(("wide.mp4", 0, 9000)), "out_of_range"),
+                               (doc(("wide.mp4", 3900, 4100)), "only"), ({"schema": "other"}, "Not a")):
+            try:
+                compose.render_plan(broken, folder, db, Path(tmp) / "out" / "never.mp4")
+                raise AssertionError(broken)
+            except ValueError as err:
+                assert expect in str(err), err
+        assert not (Path(tmp) / "out" / "never.mp4").exists() and not list((Path(tmp) / "out").glob(".framedori-render-*"))
+        two = doc(("wide.mp4", 0, 1000))
+        two["plans"].append({"destination": "16:9", "shots": []})
+        try:
+            compose.pick_plan(two, None)
+            raise AssertionError("two plans need --dest")
+        except ValueError:
+            pass
+
 if __name__ == "__main__":
+    check_subs()
+    check_smiles()
+    check_trips()
+    check_render()
     check_shotplan()
     check_quality()
     check_bucket()

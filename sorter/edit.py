@@ -2,6 +2,7 @@
 
 python sorter/edit.py transcribe <video> --job DIR [--model base] [--language en]
 python sorter/edit.py render <plan.json> --out <file.mp4>
+python sorter/edit.py subs <words.json> --out <file.srt|file.vtt> [--format srt|vtt] [--trim START END]
 
 transcribe writes DIR/words.json (word timings). Claude reads the text, fixes misheard words in
 words.json if needed (keep the times), writes DIR/plan.json, then runs render.
@@ -133,6 +134,47 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                       f"{{\\an{align}\\fad(200,200)}}{ass_text(t['text'])}")
     return head + "\n".join(events) + "\n"
 
+# ---------- subtitles for any video editor (SRT / WebVTT)
+
+def cue_time(t, sep):
+    ms = round(max(t, 0) * 1000)
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02}{sep}{ms % 1000:03}"
+
+def subtitles(words, fmt, per_line=7, t0=0.0, t1=None):
+    """SRT or WebVTT text from word timings: cues of up to per_line words, broken at pauses and sentence ends.
+    With t0/t1 only that part is kept, and times start at 0 there. Returns (text, number of cues)."""
+    if fmt not in ("srt", "vtt"):
+        raise ValueError("format must be srt or vtt")
+    kept = [dict(x, start=x["start"] - t0, end=x["end"] - t0) for x in words
+            if x["start"] >= t0 and (t1 is None or x["start"] < t1)]
+    cues = [[g[0]["start"], max(g[-1]["end"], g[0]["start"] + 0.05),
+             " ".join(" ".join(x["word"].replace("-->", "->").split()) for x in g)] for g in lines(kept, per_line)]
+    for cue, nxt in zip(cues, cues[1:] + [None]):
+        if nxt and cue[1] > nxt[0]:
+            cue[1] = nxt[0]   # cues never overlap
+        if t1 is not None:
+            cue[1] = min(cue[1], t1 - t0)
+    sep = "," if fmt == "srt" else "."
+    body = "".join(f"{f'{n}{chr(10)}' if fmt == 'srt' else ''}{cue_time(a, sep)} --> {cue_time(b, sep)}\n{text}\n\n"
+                   for n, (a, b, text) in enumerate(cues, 1))
+    return ("WEBVTT\n\n" if fmt == "vtt" else "") + body, len(cues)
+
+def write_subs(words_file, target, fmt, per_line, trim, overwrite):
+    data = json.loads(words_file.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("words"), list):
+        raise ValueError(f"{words_file} is not a words file (words.json from the transcriber).")
+    t0, t1 = trim if trim else (0.0, None)
+    text, count = subtitles(data["words"], fmt, per_line, t0, t1)
+    if not count:
+        raise ValueError("There are no words in that range, so there is nothing to write.")
+    if target.exists() and not overwrite:
+        raise ValueError(f"{target} already exists; add --overwrite to replace it.")
+    if target.suffix.lower() != "." + fmt:
+        raise ValueError(f"The file name must end in .{fmt}.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8", newline="")
+    return {"output": str(target.resolve()), "format": fmt, "cues": count, "language": data.get("language")}
+
 # ---------- render
 
 def face_center(src, t0, t1, samples=8):
@@ -158,6 +200,18 @@ def face_center(src, t0, t1, samples=8):
             points.append(((x + w / 2) / small.shape[1], (y + h / 2) / small.shape[0]))
     cap.release()
     return tuple(np.median(points, axis=0)) if points else None
+
+def frame_graph(src, dst, w, h, fit, fx, fy, tail=""):
+    """Filter text that turns input [src] into a w x h picture [dst]. crop fills the frame and cuts the edges, keeping the
+    face (fx, fy: 0-1) in view; blur keeps the whole frame on a blurred copy of itself. `tail` adds filters at the end."""
+    # keep the face in frame: centred across, about 40% down (headroom); clamped to the picture
+    fill = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:"
+            f"x=min(max(in_w*{fx:.3f}-out_w/2\\,0)\\,in_w-out_w):y=min(max(in_h*{fy:.3f}-out_h*0.4\\,0)\\,in_h-out_h)")
+    if fit == "blur":
+        return (f"[{src}]scale=iw*sar:ih,setsar=1,split[{dst}a][{dst}b];[{dst}a]{fill},gblur=sigma=40[{dst}bg];"
+                f"[{dst}b]scale={w}:{h}:force_original_aspect_ratio=decrease[{dst}fg];"
+                f"[{dst}bg][{dst}fg]overlay=(W-w)/2:(H-h)/2,setsar=1{tail}[{dst}]")
+    return f"[{src}]scale=iw*sar:ih,setsar=1,{fill},setsar=1{tail}[{dst}]"
 
 def check_plan(plan):
     unknown = set(plan) - PLAN_KEYS
@@ -203,15 +257,7 @@ def render(plan_path, target):
 
     face = face_center(src, t0, t1) if plan.get("fit", "crop") == "crop" else None
     fx, fy = face or (0.5, 0.45)
-    # keep the face in frame: centred across, about 40% down (headroom); clamped to the picture
-    fill = (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}:"
-            f"x=min(max(in_w*{fx:.3f}-out_w/2\\,0)\\,in_w-out_w):y=min(max(in_h*{fy:.3f}-out_h*0.4\\,0)\\,in_h-out_h)")
-    if plan.get("fit", "crop") == "blur":
-        video = (f"[0:v]scale=iw*sar:ih,setsar=1,split[a][b];[a]{fill},gblur=sigma=40[bg];"
-                 f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
-                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,ass=captions.ass[v]")
-    else:
-        video = f"[0:v]scale=iw*sar:ih,setsar=1,{fill},setsar=1,ass=captions.ass[v]"
+    video = frame_graph("0:v", "v", w, h, plan.get("fit", "crop"), fx, fy, ",ass=captions.ass")
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-ss", str(t0), "-t", str(dur), "-i", str(src.resolve())]
     speech = info["has_audio"] and plan.get("original_audio", True)
@@ -269,8 +315,19 @@ def main(argv=None):
     r = sub.add_parser("render")
     r.add_argument("plan", type=Path)
     r.add_argument("--out", type=Path, required=True)
+    s = sub.add_parser("subs", help="write words.json as an .srt or .vtt subtitle file for any video editor")
+    s.add_argument("words", type=Path, help="words.json from transcribe")
+    s.add_argument("--out", type=Path, required=True)
+    s.add_argument("--format", choices=["srt", "vtt"], default="srt")
+    s.add_argument("--trim", type=float, nargs=2, metavar=("START", "END"), help="seconds to keep; times then start at 0")
+    s.add_argument("--words-per-line", type=int, default=7)
+    s.add_argument("--overwrite", action="store_true")
     a = p.parse_args(argv)
     try:
+        if a.cmd == "subs":
+            if not a.words.is_file():
+                fail(f"No such words file: {a.words}")
+            return out(write_subs(a.words, a.out, a.format, a.words_per_line, a.trim, a.overwrite))
         if a.cmd == "transcribe":
             if not a.video.is_file():
                 fail(f"No such video: {a.video}")

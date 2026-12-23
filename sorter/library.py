@@ -91,6 +91,9 @@ CREATE TABLE IF NOT EXISTS moment(
  id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
  label TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS moment_path ON moment(path);
+CREATE TABLE IF NOT EXISTS trip(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL COLLATE NOCASE, start_day TEXT, end_day TEXT,
+ notes TEXT NOT NULL DEFAULT '');
 """
 # media_tag and moment are keyed by file path, not by video.id: a re-scan of a changed file re-inserts its video row,
 # and a foreign key would wipe the user's tags with it. Tags of files that no longer exist are left alone.
