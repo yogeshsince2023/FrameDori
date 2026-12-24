@@ -11,7 +11,7 @@ META = {
         ("Version", "1.2.0 (matches software version 1.2.0)"),
         ("Date", "19 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
-                       "and the Find My Photos Android 0.4.1"),
+                       "and the Find My Photos Android 0.10.0 (preview)"),
         ("Who should read it", "Whoever installs the software: an IT person, a team lead, or the end user. "
                                "No programming knowledge is needed for Options A and B."),
         ("Companion document", "Video AutoFilter - User Manual (how to use the software once installed)"),
@@ -201,14 +201,14 @@ BLOCKS = [
     ("note", "Not tested", "This route has not been tried on Codex, Cursor or Antigravity. The commands underneath are the same, so it should work, but confirm with a small folder first."),
 
     ("h1", "Option D: install the Android app (preview)"),
-    ("note", "Not tested", "The Android app is version 0.4.1. It was tested on one phone (local scan, people grouping, find me, saving) but not on other phone models, low-memory phones, or a full Google Drive rescan. Treat it as a preview."),
+    ("note", "Not tested", "The Android app is version 0.10.0. Version 0.9.0 was tried on one phone (scan, people, tags, moments, plans, trimming) with test clips, and 0.4.1 on one phone with a Drive folder. The 0.10.0 additions (joined videos, reshape and cut-out, subtitle import) have not been run on a phone yet. Other phone models, low-memory phones and a full Google Drive rescan are not tested. Treat it as a preview."),
     ("h2", "What it does"),
     ("p", "The person pastes the link of a Google Drive folder that has been shared with \"Anyone with the link\". The app lists the photos, downloads them one at a time, and keeps only a small thumbnail and a face fingerprint for each. "
           "It does not keep the photos, so the whole folder (for example 33 GB) never has to fit on the phone. Then the user takes a selfie, or picks photos of themselves, and the app shows every photo they appear in."),
     ("h2", "What you need"),
     ("ul", [
         "An Android phone running Android 10 or newer.",
-        "The file `FindMyPhotos-0.4.1.apk` (20 MB). It is signed with a test key, not a Play Store key.",
+        "The file `FindMyPhotos-0.10.0.apk` (21 MB). It is signed with a test key, not a Play Store key.",
         "A free Google Drive API key (steps below). The key is built into the app, so end users do not need their own.",
         "The Drive folder shared as **Anyone with the link, Viewer**. A private folder cannot be read with a key alone.",
     ]),
@@ -227,19 +227,20 @@ BLOCKS = [
     ("p", "**Simplest:** copy the APK to the phone (USB cable, Drive, or email), open it from the Files app, and allow **Install unknown apps** for that app when asked."),
     ("p", "**From a PC with Android debugging.** On the phone, turn on developer options: **Settings, About phone**, tap **Build number** seven times. Then open **Developer options** and turn on **USB debugging**. "
           "Connect the phone by USB, accept the prompt on the phone, and run:"),
-    ("code", "E:\\Android\\Sdk\\platform-tools\\adb.exe install -r dist\\FindMyPhotos-0.4.1.apk"),
+    ("code", "E:\\Android\\Sdk\\platform-tools\\adb.exe install -r dist\\FindMyPhotos-0.10.0.apk"),
     ("p", "**Without a cable (wireless debugging, Android 11 or newer).** The phone and the PC must be on the same Wi-Fi."),
     ("ol", [
         "On the phone open **Settings, Developer options, Wireless debugging** and turn it on. Keep this screen open.",
         "Tap **Pair device with pairing code**. The phone shows an IP address with a port, and a six-digit code.",
         "On the PC run `adb pair <IP>:<pairing port>` and type the six-digit code when asked.",
         "Back on the **Wireless debugging** screen, read the **IP address & Port** shown at the top (this port is different from the pairing port) and run `adb connect <IP>:<port>`.",
-        "Run `adb install -r dist\\FindMyPhotos-0.4.1.apk`.",
+        "Run `adb install -r dist\\FindMyPhotos-0.10.0.apk`.",
     ]),
     ("note", "Note", "The port changes every time Wireless debugging is switched off and on. If `adb connect` fails, read the current IP and port from the phone again."),
     ("h2", "Known limits of the preview"),
     ("ul", [
-        "Photos only. Videos in the Drive folder are skipped.",
+        "Videos in a Drive folder are skipped. Photos and videos on the phone itself are indexed.",
+        "Installing over an older version keeps the index, names and tags. Do not install an older version over a newer one: the database is not downgraded.",
         "Only folders shared with \"Anyone with the link\". Signing in with Google for private folders is not built.",
         "The scan stops if the app is closed. It resumes where it left off. Keep the screen on and stay on Wi-Fi.",
         "On Android 15 and newer a one-time compatibility notice may say the app is not 16 KB compatible. The app still runs.",
@@ -331,7 +332,7 @@ BLOCKS = [
     ("table", ["Package", "Contents"], [
         ["`Video-AutoFilter-windows.zip` (131 MB)", "`Video AutoFilter.exe`, the `_internal` folder (Python runtime, OpenCV, Pillow, both face models). FFmpeg is not included."],
         ["`media-autofilter-1.2.0.zip` (36 MB)", "`SKILL.md` (instructions for Claude), `AGENTS.md` (same for other agents), `INSTALL.md`, `app.py`, `cli.py`, `library.py`, `edit.py`, `doctor.py`, `test_library.py`, `Video AutoFilter.cmd`, `pyproject.toml`, `uv.lock`, and the `models` folder (face models and licences)."],
-        ["`FindMyPhotos-0.4.1.apk` (20 MB)", "The Android preview app, with the face models inside. Small because only the 64-bit phone build is included and the face model is compressed."],
+        ["`FindMyPhotos-0.10.0.apk` (21 MB)", "The Android preview app, with the face models inside. Small because only the 64-bit phone build is included and the face model is compressed."],
         ["`android` folder", "Source code of the Android app, `README.md`, and `build.cmd` to rebuild it."],
     ], [4, 8]),
 

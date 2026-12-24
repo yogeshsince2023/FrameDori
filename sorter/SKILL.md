@@ -210,7 +210,7 @@ After copying, reply with each folder as a clickable link (its `path`), its `cop
 
 ## Tags, moments and shot plans
 
-For "plan a 30-second reel from these clips", "mark the best part of this video", "tag the calm clips". Nothing here edits or moves a video. It keeps the user's own marks in the folder's library and writes a plan: which part of which clip, in what order, and why. The plan is the same file the Android app writes (`framedori.shotplan`, version 1).
+For "plan a 30-second reel from these clips", "mark the best part of this video", "tag the calm clips", "make the reel from this plan". Nothing here edits or moves a source video. It keeps the user's own marks in the folder's library, writes a plan (which part of which clip, in what order, and why), and `shots-render` can join the plan's shots into one new video. The plan is the same file the Android app writes (`framedori.shotplan`, version 1).
 
 ```bash
 RUN cli.py tag "<folder>" "<file>" --add Calm --add "Street food"          # group is picked from the name; --group to force one
@@ -220,6 +220,10 @@ RUN cli.py moment "<folder>" "<file>" --start 8 --end 11 --label "waves"   # a m
 RUN cli.py shots "<folder>" --dest 9:16,16:9 --seconds 30 --mood Calm      # prints the plan; also takes the filters from Filters below
 RUN cli.py shots "<folder>" --dest 9:16 --json "<out>/plan.json" --csv "<out>/plan.csv"   # --overwrite to replace
 RUN cli.py shots-check "<folder>" "<out>/plan.json"                         # does a plan still fit the files here?
+RUN cli.py shots-render "<folder>" "<out>/plan.json" --out "<out>/reel.mp4" --dest 9:16 [--fit crop|blur] [--overwrite]
+RUN cli.py trips "<folder>" add "Manali" --start 2026-06-01 --end 2026-06-07   # also: trips "<folder>" (list), trips "<folder>" delete Manali
+RUN cli.py shots "<folder>" --trip Manali --dest 9:16 --seconds 30            # --trip works on every filter command
+RUN cli.py smiles "<folder>" "<video>" [--sensitivity strict|balanced|loose] [--apply]
 ```
 
 - Groups: `theme`, `mood`, `expression`, `custom`. Within one group a clip matches any listed name; across groups it must match all. Only the user's own (confirmed) tags count.
@@ -228,8 +232,11 @@ RUN cli.py shots-check "<folder>" "<out>/plan.json"                         # do
 - Every clip must be scanned first (`scan`), and `file` must be a path `find` shows. Plans use videos only.
 - The JSON and CSV use paths relative to the folder (never `C:\...`), and no face data. They are safe to share. Open the CSV in Excel: it has a byte-order mark so Hindi names show correctly.
 - `shots-check` before cutting from a plan that came from somewhere else (the phone, a colleague). It reports `missing`, `ambiguous`, `out_of_range` and `invalid` shots and never changes anything. Do not rename or move files to make it pass: tell the user which files are missing.
-- A shot's `in_ms`/`out_ms` can be turned into an `edit.py` plan (`trim` in seconds) one shot at a time. There is no automatic joining of shots yet.
-- Not available: trips, expression detection on this PC, and any link to Drive, Notion, Buffer or a video-editing service. If the user wants the plan elsewhere, hand over the JSON or CSV file.
+- **`shots-render`** cuts each shot from its source, frames it to the destination shape, joins the pieces and levels the sound once (-14 LUFS; a silent source gets silence). `--fit crop` (default) fills the frame aimed at the main face; `--fit blur` keeps the whole picture on a blurred copy: use it when a crop would cut people or text. `--dest` is needed when the plan holds several destinations. It checks the plan against the library first (missing, ambiguous or out-of-range shots stop it: tell the user which, do not rename files), refuses to overwrite `--out` without `--overwrite`, never writes over a source, writes `name.part.mp4` and renames it only when size, length and sound check out, and also writes a four-frame `name_preview.jpg`. Put the output in the job's own folder (see "Where to put plans"), not in the raw footage folder. 10-bit and HDR sources are converted to 8-bit without tone mapping, so tell the user colours may look flat.
+- **`trips`** saves a named run of days (`--start` and/or `--end`, `YYYY-MM-DD`, end inclusive). `--trip NAME` on `find`, `shots` and the other filter commands applies those days as the capture-date filter; `--since`/`--until` given with it win.
+- **`smiles`** is a prototype: it compares mouth width to eye distance on faces the library already found, against the same clip's own median. The thresholds are placeholders and are not validated on real footage. Without `--apply` it only shows the result; with `--apply` it saves *suggested* "Smiling" tags that no filter or plan reads until the user confirms by tagging the range. Say it is a suggestion, never a fact about the person.
+- **Subtitle files:** `edit.py subs words.json --out clip.srt [--format srt|vtt] [--trim START END] [--words-per-line N] [--overwrite]` turns a transcript made by `edit.py transcribe` into SRT or WebVTT. The Android app can import that file into a video's Transcript (search, play a line, save a line as a moment).
+- Not available: automatic choice of themes or scenes from the picture, expression detection beyond the smile prototype, and any link to Drive, Notion, Buffer, Descript, vidIQ or a video-editing service. If the user wants the plan elsewhere, hand over the JSON or CSV file (the phone also writes a board CSV that Notion, Sheets or Airtable can import, and a plain posting checklist).
 - **Where to put plans.** Write them to a folder of their own, for example `<project>/plans/<title>-<date>.json`, never inside the raw footage folder and never into a shared Google Drive folder the user did not make for it (the raw folder is the source of truth and a shared folder is not ours to write to). To share, the user copies the file. A plan from the phone is imported the same way: put it in that folder and run `shots-check` against the footage folder.
 - **Interface version.** The plan file says `"schema": "framedori.shotplan", "version": 1`. `shots-check` refuses a newer version instead of guessing. If a later version adds a field, older readers must ignore fields they do not know and never drop the ones they do.
 

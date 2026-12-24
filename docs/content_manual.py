@@ -11,7 +11,8 @@ META = {
         ("Version", "1.2.0 (matches software version 1.2.0)"),
         ("Date", "19 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
-                       "and the Find My Photos Android 0.4.1"),
+                       "and the Find My Photos Android app (described in detail for 0.4.1; the 0.9 and 0.10 additions are in "
+                       "the chapter \"Plans, joined videos and transcripts (0.10 preview)\")"),
         ("Who should read it", "Anyone who sorts or searches photos and videos with the software: editors, social-media teams, "
                                "event photographers, and their managers."),
         ("Companion document", "Video AutoFilter - Installation Guide (how to install, update and remove the software)"),
@@ -354,7 +355,7 @@ BLOCKS = [
     ("p", "The first scan downloads every photo, so it is slow (for example about 25 minutes for 1,751 photos of 19 MB each). After that, searching is instant. Scanning can continue slowly in the background; it is safe to stop and resume."),
 
     ("h1", "The Android app: Find My Photos (preview)"),
-    ("note", "Not tested", "This is version 0.4.1, a preview. It was tested on one phone (scanning, people, find me, saving). Other phone models and a full Google Drive rescan are not tested yet. Report what you see."),
+    ("note", "Not tested", "The steps in this chapter were written for version 0.4.1, a preview that was tested on one phone (scanning, people, find me, saving). Later versions add videos, tags, plans and more: see the next chapter. Other phone models and a full Google Drive rescan are not tested yet. Report what you see."),
     ("h2", "What it is for"),
     ("p", "An event team uploads photos to a Google Drive folder and shares the link. Guests then need to find their own photos among hundreds. In the app, a guest pastes the link, waits for the scan once, takes a selfie, and sees every photo they are in. The photos are not stored on the phone: only a small thumbnail and a face fingerprint per photo."),
     ("h2", "Using it"),
@@ -372,11 +373,38 @@ BLOCKS = [
     ("ul", [
         "Scan once per folder. The result stays on the phone; later scans only add new photos.",
         "A scan of about 1,750 photos is estimated at 30 to 90 minutes on a phone if Google's resized previews work, and several hours if the full originals are needed. This is an estimate, not a measurement. Searching afterwards takes a second or two.",
-        "Photos only. Videos are skipped. Private (not link-shared) folders are not supported yet.",
+        "In version 0.4.1 only photos were read and videos were skipped (later versions index videos on the phone). Private (not link-shared) folders are not supported yet.",
         "It uses the same face models and rules as the Windows software, so results should be alike.",
         "Anyone who has the app can use the built-in key, so the key must be restricted to the Drive API in Google Cloud.",
     ]),
 
+    ("h1", "Plans, joined videos and transcripts (0.10 preview)"),
+    ("note", "Not tested", "These features are new. On the phone (Find My Photos 0.9.0 and 0.10.0) the tags, moments, plans and the editor's seeking were tried on one phone with test clips only; the joined-video maker, the reshape and cut-out editor and the subtitle import of 0.10.0 have not been run on a phone yet. On Windows the commands below are in the source and in the Claude skill; the packaged Windows zip was not rebuilt, so they are not in version 1.2.0 of the zip. None of it was tried on real client footage or real faces. Try it on copies first."),
+    ("p", "Your original photos and videos are never changed or moved by any of this. Everything below reads them and writes new files."),
+    ("h2", "Marking the good parts"),
+    ("ul", [
+        "**Tags.** You add a theme, a mood, an expression or your own tag to a whole clip or to a time range. On the phone: press and hold a clip, then **Tag**. On Windows: `cli.py tag`. Only tags you add count. The software does not guess themes or moods from the picture.",
+        "**Moments.** A moment is a marked part of a video, such as seconds 8 to 11. On the phone: **Edit**, then **Save range as moment**. On Windows: `cli.py moment`.",
+        "**Trips.** A trip is a title with a first and last day. Choosing a trip shows only what was shot on those days. On Windows add `--trip NAME` to any search command.",
+        "**Smile suggestions (prototype).** The software can suggest clips where people seem to smile. The limits are placeholders that have not been checked on real footage. A suggestion changes nothing until you accept it.",
+    ]),
+    ("h2", "Making a shot plan"),
+    ("p", "A shot plan says which part of which clip to use, in what order, for a video of the length you want in each shape (9:16, 16:9, 4:5, 1:1). On the phone, filter the Library or select clips, then choose **Plan**. On Windows run `cli.py shots`. Every row says why it was chosen (a moment you marked, your tags, how well the clip fits the shape, sound, size). If there is not enough footage, the plan says `Short by N s` instead of padding."),
+    ("p", "On the phone **Export files** writes four files to `Downloads/Find My Photos`: the plan as CSV and as JSON, a board CSV (one row per video, ready to import into Notion, Google Sheets or Airtable, with empty Caption and Posting date columns) and a plain posting checklist. Nothing is uploaded and no account is needed. The plan files hold no device paths and no face data. The same plan file works on the phone and on Windows (`cli.py shots-check` tells you whether a plan from the phone still fits the files on the PC)."),
+    ("h2", "Making one video from a plan"),
+    ("ul", [
+        "**Phone:** in the plan window choose **Make video from this plan**. Each shape you picked becomes one new video in `Movies/Find My Photos`. Clips the app can no longer open are skipped and counted.",
+        "**Windows:** `cli.py shots-render <folder> <plan.json> --out <file.mp4> --dest 9:16 [--fit crop|blur]`. `crop` fills the frame, aimed at the main face. `blur` keeps the whole picture on a blurred copy; use it when a crop would cut people or text. Sound is levelled once. HDR or 10-bit sources are turned into 8-bit without tone mapping, so colours may look flat.",
+        "On the phone a wide picture in a tall video can use black bars instead of a crop. There is no blurred background and no loudness levelling on the phone yet.",
+    ]),
+    ("h2", "Reshaping and cutting out a middle part (phone)"),
+    ("p", "In **Edit** on a video, **Remove the selected part, keep the rest** joins what is before and after the part you chose. **Frame as** changes the video to 9:16, 16:9, 4:5 or 1:1, with a slider for where to crop, or **Keep the whole picture, add black bars**. These options make a new video (it takes longer than a plain trim). The original is never touched."),
+    ("h2", "Transcripts and subtitles"),
+    ("ul", [
+        "The phone does not listen to videos. It imports a subtitle file (`.srt` or `.vtt`) made on the PC or by another tool, and nothing is uploaded. On Windows, `edit.py transcribe` makes the words file and `edit.py subs words.json --out clip.srt` writes the subtitle file.",
+        "On the phone open a video's **Details**, then **Transcript**, then **Import .srt or .vtt**. You can then search the lines, play a line, or save a line as a moment. The Library search box also finds videos by words in their transcript.",
+        "If the file's times run past the end of the video, the app warns that it may belong to another video. Files over 5 MB are refused.",
+    ]),
     ("h1", "Where things are stored, and privacy"),
     ("table", ["What", "Where", "Notes"], [
         ["Your originals", "Where they always were", "Never changed"],
@@ -410,7 +438,8 @@ BLOCKS = [
         ["Windows build", "Not signed (SmartScreen warns). No installer with a Start-menu entry yet: unzip and run. FFmpeg is not bundled. The graphics card is not used; all work runs on the processor."],
         ["Mac", "Not built and not tested."],
         ["Editing", "One fixed crop per clip, no jump cuts, no voice-over, no built-in music library. Loudness lands between -14 and -16 LUFS on short clips."],
-        ["Android", "Preview only, as described above. Photos only (no video yet). Signed with a test key. 20 MB."],
+        ["Android", "Preview only. Photos and videos. Signed with a test key. About 21 MB. The 0.10.0 features (joined videos, reshape and cut-out, subtitle import) have not been run on a phone yet."],
+        ["Plans and joined videos", "Nothing picks themes or scenes from the picture, so tags are yours. The phone has no speech recognition. The smile check is a prototype. There is no link to Google Drive (private folders), Notion, Buffer or an editing service; plans leave as files. HDR and 10-bit video is turned into 8-bit without tone mapping on Windows."],
         ["Other AI tools", "Codex, Cursor and Antigravity instructions exist but were not tested on those tools."],
     ], [2.7, 9.3]),
 
@@ -495,5 +524,8 @@ BLOCKS = [
         ["Android 0.3.0", "19 December 2026", "20 MB build, faster smaller face model, scan with screen off, strong and possible matches, This is me / Not me, onboarding."],
         ["Android 0.4.0", "19 December 2026", "Filter by platform shape or a custom ratio, save only the filtered photos, name people, same-name photos are compared by content and both kept, ratio measured from the original photo."],
         ["Android 0.4.1", "21 December 2026", "Photos scanned earlier get their true shape from the original in the background after the update (once, retried if a source is unavailable); faces and names are kept. Custom shapes on Windows now match within 3% like the phone."],
+        ["Android 0.5.0 to 0.8.8", "21 December 2026", "Videos in the library with duration and shape filters, a photo editor, a video trim editor, saved filter presets, face search in videos."],
+        ["Android 0.9.0", "23 December 2026", "Tags, moments, trips, a smile-suggestion prototype, and shot plans exported as CSV and JSON. Windows source gets the same tags, moments and plan commands."],
+        ["Android 0.10.0 (source and APK, preview)", "23 December 2026", "Reshape and cut out a middle part, one video from a plan, subtitle import with searchable transcripts, board CSV and posting checklist. Windows source (not in the packaged zip): `shots-render`, `edit.py subs`, `trips` and `smiles`. Not yet run on a phone."],
     ], [2.2, 3, 7]),
 ]

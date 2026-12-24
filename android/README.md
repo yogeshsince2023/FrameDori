@@ -21,6 +21,8 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.8.6 | 17 | Fix Android 14+ partial permission check (`READ_MEDIA_VISUAL_USER_SELECTED` no longer counts as full video access) | 20,952,468 | `B2C4A7037067D278CAA9BD702AD63F639938B23C73A3D97C0AE4411DC2CB486A` |
 | 0.8.7 | 18 | Single Info button in top bar, removed unnecessary overflow menu (`Next`/`Prev`/`Zoom`), Edit routes videos to `VideoEditorDialog`, loading spinner in `PhotoEditorDialog` | 20,951,768 | `CCF267600F49DCE0BACE5FA95B49AF73BB36D4A6C66E951C13BDBA15B8A288E3` |
 | 0.8.8 | 19 | Periodic video face recognition (`Scan videos for faces` in Find me, YuNet+SFace on sampled keyframes, photo+video match counts) | 20,955,544 | `2D47247C349C2FFD3923C197DE2DB959C29A1A2CE03E66A4B0AE7EF0852510C1` |
+| 0.9.0 | 20 | Tags, moments, trips, smile-suggestion prototype, shot planner with CSV/JSON export (DB v7, additive) | 21,018,908 | `2AD5F7F49FB4C0F10CC7AD6E22ADD8B51D7A16E598C13A615E1A8244EADAAFC4` |
+| 0.10.0 | 21 | Reshape and cut out a middle part in the video editor, "Make video from this plan", subtitle import (`.srt`/`.vtt`) with searchable transcripts, board CSV and posting checklist in plan export (DB v8, additive). Not yet run on a phone | 21,067,140 | `09A966359702D7C7110F386937B044C9F27C66659F1AFC3213FB216FD747B74B` |
 
 ## Build & Verify
 
@@ -30,13 +32,19 @@ From `android/` (with `JAVA_HOME` set to JDK 17 and `ANDROID_HOME` set to the An
 .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --console=plain
 ```
 
-All 6 unit test suites (21 tests) cover:
+All 10 unit test suites (85 tests) cover:
 - `ShapesTest`: 3% tolerance boundaries (`9705×10000` accepted, `10305×10000` rejected for `1:1`; `45:8` cases), decimal custom ratios, invalid zero/Inf/NaN rejection, platform rules.
 - `PhotoLogicTest`: viewer navigation bounds, removal/refresh index resolution, duplicate-safe naming & regex, metadata formatting.
 - `GalleryModelsTest`: combined filtering, sorting, selection pruning/invert, estimated size with unknown counts.
 - `VideoLogicTest`: media type, duration, resolution, audio, FPS filters, unknown metadata semantics, rotation-aware display ratio.
 - `EditRecipeTest`: undo/redo/reset stack, center crop math, filename/byte estimation.
 - `CommandContractTest`: allowlisted verb validation, shell-token rejection, schema versioning, preset JSON encoding.
+- `VideoEditSpecTest`: video edit request validation.
+- `MomentsTest`: tags and moment rules, smile maths, shot planner (hook, shortfall, crop notes, determinism), plan CSV/JSON/board CSV/checklist export (formula-injection guard, no device paths), `source_key` values shared with the Windows tests.
+- `ComposeLogicTest`: output size per shape, crop window, black-bar share, cut-out pieces, plan rows to pieces, PCM channel and sample-rate conversion (chunked equals whole).
+- `TranscriptTest`: `.srt`/`.vtt` reading (English, Hindi, mixed, byte-order mark, UTF-16, malformed blocks, limits), moment range, search words and SQL LIKE escaping.
+
+Gradle on a PC with little free memory: run one task at a time, e.g. `gradlew testDebugUnitTest --no-daemon --max-workers=1 -Dorg.gradle.jvmargs="-Xmx1024m -XX:+UseSerialGC"`; `lintDebug` needs about `-Xmx1400m`.
 
 ## Drive API key
 
@@ -52,7 +60,8 @@ No device was attached via `adb devices` during this build session. Before publi
 5. Video: grant/deny `READ_MEDIA_VIDEO`, verify All/Photos/Videos filters, duration badges, playback controls, frame capture, streaming export, and lossless trim/mute/rotate copy export.
 6. Photo editor: crop, rotate, flip, sliders, watermark, Before/After, undo/redo, save copy (verify original untouched).
 7. Accessibility & rotation: TalkBack labels, ≥ 48 dp touch targets, large text, rotation restore by source+ID.
+8. 0.10.0 (all still pending on a device; use disposable clips): install over 0.9.0 and check the index, tags and moments survive (DB v7 → v8); Edit on a video with "Remove the selected part" and each "Frame as" shape, then `ffprobe` the copy (size, length, sound, and that a clip recorded with a rotation tag is upright); "Make video from this plan" for two destinations, including a silent clip and a Drive item; import a `.srt` and a `.vtt` into a video's Transcript, search it, play a line, save a line as a moment, then search the Library by a spoken word; Export files writes four files and they open in a spreadsheet.
 
 ## Rollback
 
-Revert the isolated feature commits on `feature/android-gallery-v0.4.2` and ship a compatible forward update. Do not downgrade over a DB v6 database without verifying schema compatibility (DB v6 is additive; `0.4.1` only expects v5 columns).
+Revert the isolated feature commits on `feature/android-gallery-v0.4.2` and ship a compatible forward update. Do not downgrade over a DB v6 database without verifying schema compatibility (DB v6 is additive; `0.4.1` only expects v5 columns). The same holds for v7 (0.9.0) and v8 (0.10.0): both only add tables, but an older app cannot open a newer database file, so install over, never downgrade, and keep a copy of the index if a rollback may be needed.
