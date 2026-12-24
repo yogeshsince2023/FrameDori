@@ -414,8 +414,9 @@ object PlanExport {
             if (cropped > 0) item("Look at the framing: ${shots(cropped)} cropped to ${p.destination.name}")
             val unknown = p.rows.count { it.cropNote.startsWith("ratio unknown") }
             if (unknown > 0) item("Check the framing of ${shots(unknown)} whose shape was not known")
-            val silent = p.rows.count { it.audio == "silent" }
-            if (silent > 0) item("${shots(silent)} without sound: add music or a voice-over")
+            // "unknown" is what Android reports for a clip with no audio track, so it is listed with the silent ones.
+            val silent = p.rows.count { it.audio == "silent" || it.audio == "unknown" }
+            if (silent > 0) item("${shots(silent)} without sound, or with sound that could not be checked: listen, then add music or a voice-over if needed")
             p.notes.forEach { item("Planner note: $it") }
             item("Write the caption and any text on the screen")
             item("Check names, places and anything private in the picture and the caption")

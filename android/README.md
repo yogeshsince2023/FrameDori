@@ -22,7 +22,7 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.8.7 | 18 | Single Info button in top bar, removed unnecessary overflow menu (`Next`/`Prev`/`Zoom`), Edit routes videos to `VideoEditorDialog`, loading spinner in `PhotoEditorDialog` | 20,951,768 | `CCF267600F49DCE0BACE5FA95B49AF73BB36D4A6C66E951C13BDBA15B8A288E3` |
 | 0.8.8 | 19 | Periodic video face recognition (`Scan videos for faces` in Find me, YuNet+SFace on sampled keyframes, photo+video match counts) | 20,955,544 | `2D47247C349C2FFD3923C197DE2DB959C29A1A2CE03E66A4B0AE7EF0852510C1` |
 | 0.9.0 | 20 | Tags, moments, trips, smile-suggestion prototype, shot planner with CSV/JSON export (DB v7, additive) | 21,018,908 | `2AD5F7F49FB4C0F10CC7AD6E22ADD8B51D7A16E598C13A615E1A8244EADAAFC4` |
-| 0.10.0 | 21 | Reshape and cut out a middle part in the video editor, "Make video from this plan", subtitle import (`.srt`/`.vtt`) with searchable transcripts, board CSV and posting checklist in plan export (DB v8, additive). Not yet run on a phone | 21,067,140 | `09A966359702D7C7110F386937B044C9F27C66659F1AFC3213FB216FD747B74B` |
+| 0.10.0 | 21 | Reshape and cut out a middle part in the video editor, "Make video from this plan", subtitle import (`.srt`/`.vtt`) with searchable transcripts, board CSV and posting checklist in plan export (DB v8, additive). Not yet run on a phone | 21,067,220 | `7B044ACB4215ECB75DCF58EFD3FECD1DDB8C37CBA435B9701EDAA39C29ED88B` |
 
 ## Build & Verify
 
@@ -32,7 +32,7 @@ From `android/` (with `JAVA_HOME` set to JDK 17 and `ANDROID_HOME` set to the An
 .\gradlew.bat testDebugUnitTest lintDebug assembleRelease --console=plain
 ```
 
-All 10 unit test suites (85 tests) cover:
+All 10 unit test suites (86 tests) cover:
 - `ShapesTest`: 3% tolerance boundaries (`9705×10000` accepted, `10305×10000` rejected for `1:1`; `45:8` cases), decimal custom ratios, invalid zero/Inf/NaN rejection, platform rules.
 - `PhotoLogicTest`: viewer navigation bounds, removal/refresh index resolution, duplicate-safe naming & regex, metadata formatting.
 - `GalleryModelsTest`: combined filtering, sorting, selection pruning/invert, estimated size with unknown counts.

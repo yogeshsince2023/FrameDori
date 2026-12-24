@@ -233,6 +233,15 @@ class MomentsTest {
         assertTrue(body.all { it.startsWith("[ ] ") })
     }
 
+    @Test fun checklistAlsoFlagsClipsWhoseSoundIsUnknown() {
+        // Android reports a clip with no audio track as "unknown", not as silent, so both must reach the checklist.
+        val src = listOf(clip("a", 9f / 16f, 20_000, 1, audio = null), clip("b", 9f / 16f, 20_000, 2, audio = false), clip("c", 9f / 16f, 20_000, 3, audio = true))
+        val plan = ShotPlanner.build(src, Destinations.vertical, 60_000)
+        assertEquals(3, plan.rows.size)
+        assertEquals(setOf("unknown", "silent", "keep"), plan.rows.map { it.audio }.toSet())
+        assertTrue(PlanExport.checklist(listOf(plan)).contains("[ ] 2 shots without sound, or with sound that could not be checked"))
+    }
+
     @Test fun checklistRepeatsThePlannersWarnings() {
         val txt = PlanExport.checklist(listOf(ShotPlanner.build(listOf(clip("a", 9f / 16f, 3_000, 1)), Destinations.vertical, 30_000)))
         assertTrue(txt.contains("[ ] Planner note: Short by 27"))
