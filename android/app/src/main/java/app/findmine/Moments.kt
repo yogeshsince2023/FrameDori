@@ -382,6 +382,51 @@ object PlanExport {
         return sb.append("]}").toString()
     }
 
+    val BOARD_HEADER = listOf("Name", "Status", "Shape", "Length (s)", "Target (s)", "Shots", "Hook", "Sources", "Notes", "Caption", "Posting date")
+
+    /**
+     * One row per destination video, for a content board (Notion, Sheets, Airtable can import a CSV). Status starts at Idea;
+     * Caption and Posting date are left empty for the team. Nothing is uploaded: this is a file.
+     */
+    fun boardCsv(plans: List<ShotPlan>, title: String): String {
+        val sb = StringBuilder("\uFEFF").append(BOARD_HEADER.joinToString(",")).append("\r\n")
+        for (p in plans) {
+            val hook = p.rows.firstOrNull()
+            sb.append(listOf(
+                title.ifBlank { "Plan" } + " " + p.destination.name, "Idea", p.destination.label, secs(p.totalMs), secs(p.targetMs), p.rows.size.toString(),
+                hook?.let { it.sourceName + " " + secs(it.startMs) + "-" + secs(it.endMs) + " s" } ?: "",
+                p.rows.map { it.sourceName }.distinct().joinToString("; "), p.notes.joinToString("; "), "", ""
+            ).joinToString(",") { csvCell(it) }).append("\r\n")
+        }
+        return sb.toString()
+    }
+
+    /** A plain checklist per plan. Items come from what the plan knows (cropped shots, silent shots, planner notes) plus the usual steps before posting. */
+    fun checklist(plans: List<ShotPlan>): String {
+        val sb = StringBuilder()
+        for (p in plans) {
+            sb.append("Posting checklist: ").append(p.destination.label).append(" (").append(p.rows.size).append(" shots, ").append(secs(p.totalMs)).append(" s)\n")
+            fun item(t: String) { sb.append("[ ] ").append(t).append('\n') }
+            fun shots(n: Int) = if (n == 1) "1 shot" else "$n shots"
+            item("Watch it once from start to end with the sound on")
+            p.rows.firstOrNull()?.let { item("Check the first seconds: the opening shot is ${it.sourceName}, ${secs(it.startMs)} to ${secs(it.endMs)} s") }
+            val cropped = p.rows.count { it.cropNote.startsWith("crop") }
+            if (cropped > 0) item("Look at the framing: ${shots(cropped)} cropped to ${p.destination.name}")
+            val unknown = p.rows.count { it.cropNote.startsWith("ratio unknown") }
+            if (unknown > 0) item("Check the framing of ${shots(unknown)} whose shape was not known")
+            val silent = p.rows.count { it.audio == "silent" }
+            if (silent > 0) item("${shots(silent)} without sound: add music or a voice-over")
+            p.notes.forEach { item("Planner note: $it") }
+            item("Write the caption and any text on the screen")
+            item("Check names, places and anything private in the picture and the caption")
+            item("Check you may use the music and the footage")
+            item("Save the final file where the team can find it")
+            item("Post it and write the date on the board")
+            sb.append('\n')
+        }
+        return sb.toString().trimEnd() + "\n"
+    }
+
     /** A readable list for a person, one block per plan. */
     fun text(plans: List<ShotPlan>): String {
         val sb = StringBuilder()

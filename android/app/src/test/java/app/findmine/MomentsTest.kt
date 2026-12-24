@@ -208,6 +208,37 @@ class MomentsTest {
 
     @Test fun jsonStringEscapes() = assertEquals("\"a\\\\b\\n\\u0001\"", PlanExport.jsonString("a\\b\n\u0001"))
 
+    @Test fun boardCsvHasOneIdeaRowPerPlanAndNoDevicePaths() {
+        val src = listOf(clip("content://media/external/video/media/7", 16f / 9f, 12_000, 1, name = "=cmd.mp4"), clip("content://media/external/video/media/8", 16f / 9f, 12_000, 2, name = "b.mp4"))
+        val plans = listOf(ShotPlanner.build(src, Destinations.vertical, 10_000), ShotPlanner.build(src, Destinations.horizontal, 10_000))
+        val csv = PlanExport.boardCsv(plans, "Manali, June")
+        val lines = csv.trimEnd().split("\r\n")
+        assertEquals(3, lines.size)
+        assertTrue(csv.startsWith("\uFEFFName,Status,Shape,Length (s)"))
+        assertTrue(lines[1].startsWith("\"Manali, June 9:16\",Idea,"))
+        assertTrue(lines[2].startsWith("\"Manali, June 16:9\",Idea,"))
+        assertFalse(csv.contains("content://"))
+        assertTrue("a spreadsheet must not run a source name as a formula", csv.contains("'=cmd.mp4") && !csv.contains(",=cmd"))
+        assertTrue("caption and posting date are left for the team", lines.drop(1).all { it.endsWith(",,") })
+    }
+
+    @Test fun checklistListsWhatThePlanKnowsThenTheUsualSteps() {
+        val src = listOf(clip("land", 16f / 9f, 20_000, 1), clip("quiet", 9f / 16f, 20_000, 2, audio = false))
+        val txt = PlanExport.checklist(listOf(ShotPlanner.build(src, Destinations.vertical, 10_000)))
+        assertTrue(txt.startsWith("Posting checklist: ${Destinations.vertical.label} (2 shots"))
+        assertTrue(txt.contains("[ ] Look at the framing: 1 shot cropped to 9:16"))
+        assertTrue(txt.contains("[ ] 1 shot without sound"))
+        assertTrue(txt.contains("[ ] Write the caption"))
+        val body = txt.lines().filter { it.isNotBlank() }.drop(1)
+        assertTrue(body.all { it.startsWith("[ ] ") })
+    }
+
+    @Test fun checklistRepeatsThePlannersWarnings() {
+        val txt = PlanExport.checklist(listOf(ShotPlanner.build(listOf(clip("a", 9f / 16f, 3_000, 1)), Destinations.vertical, 30_000)))
+        assertTrue(txt.contains("[ ] Planner note: Short by 27"))
+        assertFalse(txt.contains("without sound"))
+    }
+
     // ---- dates
 
     @Test fun dateWindowAndParsing() {

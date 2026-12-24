@@ -412,10 +412,13 @@ class MainActivity : Activity() {
     private fun libraryItems(): List<Hit> {
         ensureTags()
         val ratios = store?.ratios() ?: emptyMap()
+        // A word that is in a video's imported transcript counts like a word in its name.
+        val spoken = TranscriptSearch.words(galleryState.query).let { w -> if (w.isEmpty()) emptySet() else store?.filesWithTranscriptWords(w).orEmpty() }
+        val noQuery = galleryState.copy(query = "")
         val filtered = photos.filter { h ->
             h.id !in inaccessibleIds &&
                 VideoLogic.matches(itemMeta[h.id], videoState) &&
-                GalleryLogic.matches(h, itemMeta[h.id], galleryState, filter, ratios[h.id]) &&
+                GalleryLogic.matches(h, itemMeta[h.id], if (h.id in spoken) noQuery else galleryState, filter, ratios[h.id]) &&
                 (tagState.isEmpty() || TagLogic.matches(tagMap[h.id].orEmpty(), h.id in expressionDone, tagState))
         }
         return GalleryLogic.sort(filtered, itemMeta, galleryState.sort)
@@ -604,7 +607,7 @@ class MainActivity : Activity() {
             background = shape(C.surface, 12, C.line); setPadding(dp(12), 0, dp(8), 0)
             addView(icon("search", C.muted, 18))
             val field = EditText(context).apply {
-                hint = "Search filename…"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 14f; setSingleLine()
+                hint = "Search name or transcript…"; setHintTextColor(C.muted); setTextColor(C.text); textSize = 14f; setSingleLine()
                 setText(galleryState.query); setSelection(text.length); background = null
                 setPadding(dp(8), 0, dp(4), 0)
                 setOnEditorActionListener { tv, _, _ ->
@@ -1053,6 +1056,110 @@ class MainActivity : Activity() {
         showSheet(d, box)
     }
 
+    // ---- Transcripts (0.10.0) -----------------------------------------------------------------------------------
+
+    private var transcriptFor: Hit? = null   // the video an open file picker is importing subtitles for
+
+    /** Lines of a video's imported subtitles: search them, play one, or save one as a moment. */
+    private fun showTranscriptSheet(h: Hit) {
+        val st = store ?: return
+        val cues = st.transcriptOf(h.id)
+        val (d, box) = sheet()
+        box.addView(label("Transcript", 20f, C.text, true))
+        box.addView(label(itemMeta[h.id]?.name ?: h.name, 13f, C.text2), lp(4, 0))
+        fun importButton(text: String, look: Look) = button(text, null, look) {
+            transcriptFor = h; d.dismiss()
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 3)
+        }
+        if (cues.isEmpty()) {
+            box.addView(label("No transcript yet. The phone does not listen to videos: import subtitles made on the PC or by another tool, a .srt or .vtt file timed to this video. The file is read here and nothing is uploaded.", 13f, C.text2), lp(8, 0))
+            box.addView(importButton("Import .srt or .vtt", Look.PRIMARY), lp(14, 0))
+            box.addView(button("Close", null, Look.QUIET) { d.dismiss() }, lp(8, 0))
+            showSheet(d, box); return
+        }
+        val shownMax = 80
+        box.addView(label("${n(cues.size)} lines. Search the words, then play a line or save it as a moment.", 13f, C.text2), lp(4, 0))
+        val field = textField("Search the transcript")
+        box.addView(field, lp(10, 0).apply { height = dp(52) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.4f).toInt()).apply { topMargin = dp(8) })
+        val dur = itemMeta[h.id]?.durationMs
+        fun act(text: String, tap: () -> Unit) = label(text, 13f, C.accent, true).apply { setPadding(0, dp(8), dp(18), dp(8)); isClickable = true; setOnClickListener { tap() } }
+        fun draw() {
+            list.removeAllViews()
+            val w = TranscriptSearch.words(field.text.toString())
+            val shown = if (w.isEmpty()) cues else cues.filter { TranscriptSearch.matches(it.text, w) }
+            if (shown.isEmpty()) list.addView(label("No line has those words.", 14f, C.text2))
+            shown.take(shownMax).forEach { c ->
+                val (from, to) = SubtitleParser.momentRange(c, dur)
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(2))
+                    addView(label(VideoEditLogic.formatTimeMs(c.startMs) + " – " + VideoEditLogic.formatTimeMs(c.endMs), 12f, C.muted, true))
+                    addView(label(c.text, 14f, C.text), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
+                    addView(LinearLayout(context).apply {
+                        addView(act("Play") { VideoPlayerDialog(this@MainActivity, h, itemMeta[h.id], null, from, to).show() })
+                        addView(act("Save as moment") {
+                            val id = st.addMoment(h.id, from, to, c.text.take(80), "transcript")
+                            if (id > 0) tagsDirty = true
+                            toast(if (id > 0) "Saved as a moment. It is listed in the video's details" else "Could not save the moment")
+                        })
+                    })
+                })
+            }
+            if (shown.size > shownMax) list.addView(label("Showing the first $shownMax of ${n(shown.size)} lines. Type more words to narrow it.", 12f, C.muted).apply { setPadding(0, dp(8), 0, 0) })
+        }
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { draw() }
+        })
+        draw()
+        val row = LinearLayout(this).apply { setPadding(0, dp(10), 0, 0) }
+        row.addView(button("Close", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        row.addView(importButton("Replace", Look.QUIET), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
+        box.addView(row)
+        box.addView(label("Remove transcript", 13f, C.bad, true).apply {
+            gravity = Gravity.CENTER; setPadding(dp(8), dp(12), dp(8), dp(4)); isClickable = true
+            setOnClickListener { st.deleteTranscript(h.id); d.dismiss(); toast("Transcript removed from this phone's index. The subtitle file itself was not touched") }
+        })
+        showSheet(d, box)
+    }
+
+    /** Reads a subtitle file the user picked (at most 5 MB), stores its lines for the video, and reopens the sheet. */
+    private fun importTranscript(h: Hit, uri: Uri) {
+        val st = store ?: return
+        toast("Reading the subtitles…")
+        Thread {
+            val res = runCatching {
+                val bytes = contentResolver.openInputStream(uri)?.use { ins ->
+                    val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(64 * 1024); var total = 0
+                    while (true) {
+                        val got = ins.read(buf); if (got <= 0) break
+                        total += got
+                        if (total > SubtitleParser.MAX_BYTES) throw java.io.IOException("That file is over ${SubtitleParser.MAX_BYTES / 1_000_000} MB, too big for subtitles")
+                        out.write(buf, 0, got)
+                    }
+                    out.toByteArray()
+                } ?: throw java.io.IOException("Could not open the file")
+                SubtitleParser.parse(SubtitleParser.decode(bytes))
+            }
+            val p = res.getOrNull()
+            when {
+                p == null -> toast(res.exceptionOrNull()?.message ?: "Could not read the file")
+                p.cues.isEmpty() -> toast("No subtitle lines found. Pick a .srt or .vtt file" + if (p.skipped > 0) " (${p.skipped} blocks could not be read)" else "")
+                else -> {
+                    st.replaceTranscript(h.id, p.cues)
+                    val dur = itemMeta[h.id]?.durationMs
+                    toast("Imported ${n(p.cues.size)} lines" +
+                        (if (p.skipped > 0) ", ${p.skipped} blocks skipped as unreadable" else "") +
+                        (if (p.truncated) ", only the first ${n(SubtitleParser.MAX_CUES)} lines were kept" else "") +
+                        (if (dur != null && dur > 0 && p.cues.maxOf { it.endMs } > dur + 5000) ". Warning: the lines run past the end of this video, so the file may belong to another video" else ""))
+                    runOnUiThread { showTranscriptSheet(h) }
+                }
+            }
+        }.start()
+    }
+
     private fun addTripsBlock(col: LinearLayout, st: Store) {
         col.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dp(20), dp(22), dp(20), dp(8))
@@ -1156,7 +1263,7 @@ class MainActivity : Activity() {
         }, lp(12, 0))
         val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
         row.addView(button("Close", null, Look.OUTLINE) { d.dismiss() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
-        row.addView(button("Export CSV + JSON", "download", Look.PRIMARY) {
+        row.addView(button("Export files", "download", Look.PRIMARY) {
             if (plans.isEmpty()) { toast("Pick a destination"); return@button }
             d.dismiss(); exportPlans(inputs)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { leftMargin = dp(6) })
@@ -1181,14 +1288,17 @@ class MainActivity : Activity() {
                 val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
                 return runCatching { contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null }.getOrDefault(false)
             }
+            val title = active?.title ?: ""
             val ok = readable.isNotEmpty() &&
                 write("shot-plan-$stamp.csv", "text/csv", PlanExport.csv(plans)) &&
-                write("shot-plan-$stamp.json", "application/json", PlanExport.json(plans, "Shot plan ${active?.title ?: ""}".trim()))
+                write("shot-plan-$stamp.json", "application/json", PlanExport.json(plans, "Shot plan $title".trim())) &&
+                write("shot-plan-$stamp-board.csv", "text/csv", PlanExport.boardCsv(plans, title)) &&
+                write("shot-plan-$stamp-checklist.txt", "text/plain", PlanExport.checklist(plans))
             toast(when {
                 readable.isEmpty() -> "None of those videos are readable right now, so nothing was exported"
                 !ok -> "Could not write the files to Downloads"
                 skipped > 0 -> "Exported to Downloads/Find My Photos ($skipped videos skipped: no access)"
-                else -> "Exported to Downloads/Find My Photos: shot-plan-$stamp.csv and .json"
+                else -> "Exported to Downloads/Find My Photos: shot-plan-$stamp (plan CSV, JSON, board CSV and checklist)"
             })
         }.start()
     }
@@ -1839,6 +1949,12 @@ class MainActivity : Activity() {
     @Deprecated("framework result API; keeps the app free of extra libraries")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         super.onActivityResult(request, result, data)
+        if (request == 3) {   // a subtitle file for the transcript sheet
+            val h = transcriptFor; transcriptFor = null
+            val u = data?.data
+            if (result == RESULT_OK && h != null && u != null) importTranscript(h, u)
+            return
+        }
         val uris = ArrayList<Uri>()
         if (request == 1) selfieUri?.let { if (result == RESULT_OK) uris.add(it) else contentResolver.delete(it, null, null) }
         if (request == 2 && result == RESULT_OK && data != null) {
@@ -2394,7 +2510,8 @@ class MainActivity : Activity() {
             onEditTags = { h -> showTagSheet(listOf(h.id)) { tagsDirty = true; if (currentTab == Tab.LIBRARY) showTab(Tab.LIBRARY) } },
             momentsOf = { id -> store?.momentsOf(id).orEmpty() },
             onPlayMoment = { h, from, to -> VideoPlayerDialog(this, h, itemMeta[h.id], null, from, to).show() },
-            onDeleteMoment = { mid -> store?.deleteMoment(mid); tagsDirty = true }
+            onDeleteMoment = { mid -> store?.deleteMoment(mid); tagsDirty = true },
+            onTranscript = { h -> showTranscriptSheet(h) }
         )
         val pv = PhotoViewer(this, items, startId, review, cb)
         photoViewer = pv

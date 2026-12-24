@@ -15,7 +15,7 @@ class Person(val files: List<String>, val centroid: FloatArray, val coverRow: Lo
 
 /** One small database per source: a thumbnail per photo and a face fingerprint (plus a tiny face picture) per face. Photos are not kept. */
 class Store(ctx: Context, folderId: String) :
-    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 7) {
+    SQLiteOpenHelper(ctx, "folder_$folderId.db", null, 8) {
     override fun onCreate(db: SQLiteDatabase) {
         // exact = 1 when ratio was read from the original photo, 0 when it came from the thumbnail (refreshed in the background)
         db.execSQL("CREATE TABLE file(id TEXT PRIMARY KEY, name TEXT, thumb BLOB, ratio REAL, exact INTEGER DEFAULT 0, size_bytes INTEGER, date_ms INTEGER, width INTEGER, height INTEGER, folder TEXT, mime TEXT, media_type TEXT DEFAULT 'photo', duration_ms INTEGER, fps REAL, has_audio INTEGER)")
@@ -24,6 +24,13 @@ class Store(ctx: Context, folderId: String) :
         db.execSQL("CREATE TABLE person_name(name TEXT, feature BLOB)")
         createV6Tables(db)
         createV7Tables(db)
+        createV8Tables(db)
+    }
+
+    /** v8: subtitle lines imported for a video. Additive only. */
+    private fun createV8Tables(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS transcript(file TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, text TEXT NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS transcript_file ON transcript(file)")
     }
 
     private fun createV6Tables(db: SQLiteDatabase) {
@@ -80,6 +87,10 @@ class Store(ctx: Context, folderId: String) :
         if (o < 7) {   // one transaction: either all new tables exist or none do, so a killed upgrade simply runs again
             db.beginTransaction()
             try { createV7Tables(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
+        }
+        if (o < 8) {
+            db.beginTransaction()
+            try { createV8Tables(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
         }
     }
 
@@ -465,6 +476,38 @@ class Store(ctx: Context, folderId: String) :
     private fun dropAnalysis(db: SQLiteDatabase, id: String) {
         db.delete("media_tag", "file=?", arrayOf(id)); db.delete("moment", "file=?", arrayOf(id))
         db.delete("analysis_state", "file=?", arrayOf(id)); db.delete("face_obs", "file=?", arrayOf(id))
+        db.delete("transcript", "file=?", arrayOf(id))
+    }
+
+    // ---- v8: imported transcripts --------------------------------------------------------------------------
+
+    /** Replaces the whole transcript of a video in one transaction, so a failed import leaves the old one in place. */
+    @Synchronized fun replaceTranscript(file: String, cues: List<Cue>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("transcript", "file=?", arrayOf(file))
+            val ins = db.compileStatement("INSERT INTO transcript(file,start_ms,end_ms,text) VALUES(?,?,?,?)")
+            for (c in cues) { ins.clearBindings(); ins.bindString(1, file); ins.bindLong(2, c.startMs); ins.bindLong(3, c.endMs); ins.bindString(4, c.text); ins.executeInsert() }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    @Synchronized fun transcriptOf(file: String): List<Cue> =
+        readableDatabase.rawQuery("SELECT start_ms,end_ms,text FROM transcript WHERE file=? ORDER BY start_ms", arrayOf(file)).use { c ->
+            val l = ArrayList<Cue>(); while (c.moveToNext()) l.add(Cue(c.getLong(0), c.getLong(1), c.getString(2))); l }
+
+    @Synchronized fun deleteTranscript(file: String) { writableDatabase.delete("transcript", "file=?", arrayOf(file)) }
+
+    /**
+     * Videos that have a line holding every one of these words. SQLite folds case for plain letters only (shortcut: accented
+     * capitals match exactly; Hindi has no case, so it is not affected).
+     */
+    @Synchronized fun filesWithTranscriptWords(words: List<String>): Set<String> {
+        if (words.isEmpty()) return emptySet()
+        val where = words.joinToString(" AND ") { "text LIKE ? ESCAPE '\\'" }
+        return readableDatabase.rawQuery("SELECT DISTINCT file FROM transcript WHERE $where", words.map { "%" + TranscriptSearch.likeEscape(it) + "%" }.toTypedArray()).use { c ->
+            val s = HashSet<String>(); while (c.moveToNext()) s.add(c.getString(0)); s }
     }
 
     /** Size and date of a file as one string: when it changes, analysis recorded under the old string is stale. */
@@ -643,6 +686,7 @@ class Store(ctx: Context, folderId: String) :
             db.delete("moment", null, null)
             db.delete("analysis_state", null, null)
             db.delete("face_obs", null, null)
+            db.delete("transcript", null, null)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }

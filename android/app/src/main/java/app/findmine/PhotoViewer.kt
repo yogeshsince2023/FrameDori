@@ -67,7 +67,8 @@ class ViewerCallbacks(
     val onEditTags: ((Hit) -> Unit)? = null,
     val momentsOf: (String) -> List<Moment> = { emptyList() },
     val onPlayMoment: ((Hit, Long, Long) -> Unit)? = null,
-    val onDeleteMoment: ((Long) -> Unit)? = null
+    val onDeleteMoment: ((Long) -> Unit)? = null,
+    val onTranscript: ((Hit) -> Unit)? = null
 )
 
 /**
@@ -734,6 +735,10 @@ class PhotoViewer(
                     }
                     rows.addView(line)
                 }
+            }
+            if (PhotoLogic.isVideoFile(hit.name, hit.id, null)) cb.onTranscript?.let { open ->
+                rows.addView(activity.button("Transcript", null, Look.QUIET) { d.dismiss(); open(hit) },
+                    LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = activity.dp(4); bottomMargin = activity.dp(8) })
             }
             val platforms = PhotoLogic.compatiblePlatforms(m.ratio)
             if (platforms.isNotEmpty()) {
