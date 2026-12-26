@@ -9,10 +9,12 @@ META = {
     "control": [
         ("Document", "User Manual"),
         ("Version", "1.2.0 (matches software version 1.2.0)"),
-        ("Date", "19 December 2026"),
+        ("Date", "26 December 2026"),
         ("Applies to", "Video AutoFilter for Windows 1.2.0, the `media-autofilter` Claude Code skill 1.2.0, "
                        "and the Find My Photos Android app (described in detail for 0.4.1; the 0.9 and 0.10 additions are in "
-                       "the chapter \"Plans, joined videos and transcripts (0.10 preview)\")"),
+                       "the chapter \"Plans, joined videos and transcripts (0.10 preview)\"). "
+                       "Sorting by feeling and the music video with captions are in the Windows source only (chapter "
+                       "\"Sorting by feeling and making a music video (preview)\"); the packaged 1.2.0 zip does not have them yet."),
         ("Who should read it", "Anyone who sorts or searches photos and videos with the software: editors, social-media teams, "
                                "event photographers, and their managers."),
         ("Companion document", "Video AutoFilter - Installation Guide (how to install, update and remove the software)"),
@@ -28,6 +30,7 @@ BLOCKS = [
         "**Find people.** It recognises faces and groups every person's files together. You can also give it a photo of one person and it finds every file that person appears in. For example, 1,751 event photos were scanned in about 25 minutes and a person was found across the whole set.",
     ]),
     ("p", "Optionally, through Claude Code it can also **edit** a video for posting: crop to the right shape aimed at the face, add word-by-word captions, hook text and music, and write the post caption and hashtags."),
+    ("p", "The newest Windows source adds two more jobs, described in the chapter \"Sorting by feeling and making a music video (preview)\": **sort by feeling** (happy, sad, surprised, angry, excited, calm) and **make a music video** from the videos you select and a song you choose, cut to the beat, with captions in seven looks, made by the software or by your own Claude. They are not in the packaged 1.2.0 zip yet and have not been tried on a real event folder."),
     ("h2", "Three promises"),
     ("ul", [
         "**Copies, never moves.** Your original videos and photos are only read. They are never moved, renamed, edited or deleted. Existing files are never overwritten.",
@@ -99,13 +102,13 @@ BLOCKS = [
     ("p", "Start the app by double-clicking `Video AutoFilter.exe` (or `Video AutoFilter.cmd` in the skill folder). It opens the folder you used last time."),
     ("h2", "The screen"),
     ("table", ["Area", "What is there"], [
-        ["Top bar", "The title and, on the right, the buttons **Choose folder...**, **Sort into platforms...**, **Stop watching** (appears active only while watching), **Scan folder** and **Stop scan** (active only while scanning)."],
+        ["Top bar", "The title and, on the right, the buttons **Choose folder...**, **Sort into platforms...**, **Stop watching** (appears active only while watching), **Scan folder** and **Stop** (active only while scanning or finding feelings; the packaged 1.2.0 app calls it **Stop scan**)."],
         ["Folder line", "The full path of the folder you are working on."],
         ["Summary line", "Counts: videos, photos, people groups, vertical files, landscape files."],
         ["People panel (left)", "**All people**, then one row per person group with a small face picture, the name and the number of files. Buttons under it: **Find by photo...**, **Rename...**, **Merge...**."],
-        ["Filters (above the list)", "**Compatibility** (which platform), **Display ratio**, and **Type** (photos and videos, videos, photos)."],
+        ["Filters (above the list)", "**Compatibility** (which platform), **Display ratio**, **Type** (photos and videos, videos, photos) and **Feeling** (after **Find feelings**)."],
         ["File list (right)", "Each file with a picture, its path inside the folder, ratio, pixel size, length and the people found. Up to 100 files per page."],
-        ["Paging row", "**Previous**, **Next**, a counter such as \"1-100 of 342\", and **Copy selected...**."],
+        ["Paging row", "**Previous**, **Next**, a counter such as \"1-100 of 342\", **Find feelings**, **Copy selected...** and **Make a video...**."],
         ["Bottom line", "A status message (\"Scan complete\", \"Copied 12 of 12 files to...\") and **View issues** when files had problems."],
     ], [3, 9]),
     ("p", "Buttons that cannot be used right now are greyed out. While a scan, copy or sort runs, most buttons are disabled so two jobs cannot clash."),
@@ -113,7 +116,7 @@ BLOCKS = [
     ("ul", [
         "**Choose folder...** opens a standard folder picker. After you pick, the folder is remembered for next time and the scan starts at once.",
         "**Scan folder** scans again. It picks up new files, changed files and removed files. Use it after you add footage.",
-        "**Stop scan** stops safely. Finished files are kept; the next scan continues from there.",
+        "**Stop** stops a scan safely. Finished files are kept; the next scan continues from there.",
         "The bottom line shows progress, for example \"Scanning 120 of 1751\", and then \"Grouping faces into people\" at the end.",
         "Closing the window during a job waits for the current step to finish first.",
     ]),
@@ -133,6 +136,7 @@ BLOCKS = [
         ["Display ratio", "Any ratio, or one of the ratios that exist in this folder"],
         ["Type", "Photos and videos; Videos; Photos"],
         ["Person", "Click a person in the People panel"],
+        ["Feeling", "Any feeling; Happy; Excited; Surprised; Sad; Angry; Calm (empty until you press **Find feelings**)"],
     ], [3, 9]),
     ("p", "Filters combine: choosing a person and Reels shows that person's vertical files. Double-click a file to open it in your normal player or viewer. Click one file, or Ctrl-click or Shift-click several, to select them."),
     ("h2", "Copy selected"),
@@ -232,6 +236,7 @@ BLOCKS = [
         ["`--min-len`, `--max-len`", "Video length in seconds", "`--min-len 15 --max-len 60`"],
         ["`--audio yes|no`", "Videos with or without a sound track", "`--audio yes`"],
         ["`--people none|solo|group`", "No faces, exactly one face, or two or more", "`--people solo`"],
+        ["`--feeling NAME`", "Files marked Happy, Excited, Surprised, Sad, Angry or Calm (run `feelings` first; Windows source only)", "`--feeling Happy`"],
         ["`--since`, `--until`", "Capture date, from the photo's EXIF or the video's metadata, else the file date. Format YYYY-MM-DD", "`--since 2026-05-01 --until 2026-05-31`"],
         ["`--name TEXT`", "The file's path contains this text (a subfolder or part of a name)", "`--name Haldi`"],
         ["`--limit N`", "`find` only: how many to list (default 200). The total is always shown", "`--limit 50`"],
@@ -378,6 +383,62 @@ BLOCKS = [
         "Anyone who has the app can use the built-in key, so the key must be restricted to the Drive API in Google Cloud.",
     ]),
 
+    ("h1", "Sorting by feeling and making a music video (preview)"),
+    ("note", "Not tested", "This chapter describes the newest Windows features. They are in the source folder and in the Claude skill, not in the packaged 1.2.0 zip or EXE, which were not rebuilt. They were tried on seven stock clips with real faces, on synthetic click tracks and on synthetic speech. They were not tried on a real folder of 1,000 files, on real songs, on real recorded speech or by a second person. Try them on a copy of a small folder first and look at the first result before you post it."),
+    ("p", "Your original photos and videos are never changed or moved by any of this. Everything below reads them and writes new files. Nothing leaves the computer: there is no account, no connector and no online editing service."),
+    ("h2", "Sort by feeling"),
+    ("ol", [
+        "Scan the folder first, as usual.",
+        "Press **Find feelings**. The software looks at the faces it stored during the scan and marks each file **Happy**, **Surprised**, **Sad** or **Angry**. A file gets a feeling when that feeling is at least about a third of what its faces show on average.",
+        "Use the **Feeling** box together with the person list, **Compatibility** and **Display ratio**. For example: Happy, one person, Reels.",
+        "Select what you want and press **Copy selected...** as before.",
+    ]),
+    ("ul", [
+        "**Excited** and **Calm** work differently. They come from comparing the videos of the folder with each other: the louder and busier ones are Excited, the quietest and stillest are Calm. That needs at least 8 videos, and photos never get them.",
+        "A neutral face, a face turned away or a very small face gets no feeling, so some files get none. This is normal.",
+        "Feelings are estimates from a small face model (FER+, Apache-2.0 licence, 35 MB, in the `models` folder). They are not facts about a person, and the accuracy was not measured on your footage. Check a few results by eye. They are saved as automatic tags and never replace tags you made yourself.",
+        "**Stop** ends the job and saves nothing from it. How long it takes on 1,000 files was not measured.",
+        "On the command line: `cli.py feelings <folder>`, then `--feeling Happy` on `find`, `export` or `sort`. `export --by person/feeling/ratio` copies into folders by person, then feeling, then shape.",
+    ]),
+    ("h2", "Make a music video with captions"),
+    ("ol", [
+        "Select the videos you want (Ctrl-click or Shift-click). Select none to use every video that matches the filters, for example Happy and Reels.",
+        "Click **Make a video...**.",
+        "Choose **Song...** for one song, or **Folder of songs...** for a folder. With a folder the song that fits the length best is used, or pick one in **Which song**.",
+        "Choose the shape (for example Reels 9:16), the length (the song's own length, or 15 to 90 seconds), the captions (none, or the words people say in the clips), the language (automatic, English or Hindi), what to do with a picture that does not fit (crop it or blur the sides), an optional title and the look of the captions. The window shows a picture of each look.",
+        "Click **Make my video**. The new file goes into the `edited` folder inside your source folder. **Play the video** opens it.",
+    ]),
+    ("ul", [
+        "**How it is cut.** The software finds the beat of the song from the sound alone and cuts every shot on the beat. A shot is a whole number of beats long, usually 3 to 4 seconds, and shots follow the order the clips were filmed. If there are more clips than fit, the best-scoring ones are used and the result says how many. Faces are kept in frame. Photos are not used in the video.",
+        "**Sound.** The song plays at an even loudness with a short fade in and out. Tick **Keep the clips' own sound under the song** to hear the clips faintly under it. Captions from speech turn this on.",
+        "**Beat limit.** The beat finder assumes a steady tempo. A song that speeds up or slows down, or has a very soft beat, can drift off the beat. The result tells you when no clear beat was found.",
+        "**Command line.** `cli.py reel <folder> --music <song or folder> --style bold --captions speech --title \"Goa 2026\"`. Add `--video <file>` once per chosen video.",
+    ]),
+    ("h2", "Caption looks"),
+    ("table", ["Look", "What it does"], [
+        ["Clean", "White letters on a dark box. The plainest look."],
+        ["Bold pop", "Heavy capitals. Words turn yellow as they are said."],
+        ["One word", "One big word at a time, white with a black outline, in step with the speech."],
+        ["Sing-along", "Words fill with teal as they are said."],
+        ["Label", "Dark capitals on a yellow label."],
+        ["Soft", "Small white letters with a faint shadow."],
+        ["Typewriter", "Letters appear one by one in a typewriter font."],
+    ], [3, 9]),
+    ("ul", [
+        "**Captions from speech** write what people say in the chosen parts of the clips, on this computer, with the speech model that is already installed (\"base\", English or Hindi). The first run of a clip takes a while and is remembered afterwards. A better model (\"small\") exists but was not downloaded. It needs your yes first. Speech was tried on synthetic voices only: check the words before posting.",
+        "**Hindi** shows in the Nirmala UI font. The self-checks cover Hindi caption text and its line breaks, but a finished Hindi video was not looked at in full, and Hindi speech recognition was not tried.",
+        "**The title** shows for the first 3 seconds, in the look you chose.",
+        "**Song lyrics** cannot be turned into captions. The words come from speech in the clips, or from text that Claude writes (below).",
+    ]),
+    ("h2", "Let your own Claude do the edit"),
+    ("p", "If you want an editor's choices instead of the software's automatic ones, hand the job to Claude. It uses your own Claude plan; the software calls no online service and needs no key."),
+    ("ol", [
+        "In the **Make a video** window click **Brief for Claude...** and choose a folder. The software writes `brief.md` (the song, its beat, the caption looks and the exact reply format), `clips.json` (each clip's length, shape, sound, your tags and marked moments) and `draft.json` (the software's own edit, to start from). Tick **also write what people say** to include the first part of each clip's speech.",
+        "Open Claude with the `media-autofilter` skill and ask it to read `brief.md` and `clips.json` and write the edit file. It chooses which part of which clip to use, in what order, what each caption says and in which look, and the title.",
+        "Back in the window click **Use Claude's edit...** and choose the file Claude wrote. Every cut is moved onto the beat, then the video is made.",
+    ]),
+    ("p", "You can also ask Claude to do all three steps for you. Only an edit written by hand from the software's draft was tried so far. A real Claude run on a real brief and real footage was not."),
+
     ("h1", "Plans, joined videos and transcripts (0.10 preview)"),
     ("note", "Not tested", "These features are new. On the phone (Find My Photos 0.9.0 and 0.10.0) the tags, moments, plans and the editor's seeking were tried on one phone with test clips only; the joined-video maker, the reshape and cut-out editor and the subtitle import of 0.10.0 were run on one phone with test clips only (a .vtt subtitle file and a Drive video in a plan were not tried). On Windows the commands below are in the source and in the Claude skill; the packaged Windows zip was not rebuilt, so they are not in version 1.2.0 of the zip. None of it was tried on real client footage or real faces. Try it on copies first."),
     ("p", "Your original photos and videos are never changed or moved by any of this. Everything below reads them and writes new files."),
@@ -423,7 +484,7 @@ BLOCKS = [
         "Nothing leaves the computer when you sort or find people. The Android preview contacts Google Drive only to read the shared folder.",
     ]),
     ("h2", "Licences"),
-    ("p", "Face detection uses YuNet (MIT licence). Face recognition uses SFace (Apache-2.0 licence). Both allow commercial use; the licence texts are in the `models` folder. FFmpeg is installed separately under its own licence."),
+    ("p", "Face detection uses YuNet (MIT licence). Face recognition uses SFace (Apache-2.0 licence). Feelings use FER+ (Apache-2.0 licence, source only for now). All allow commercial use; the licence texts are in the `models` folder. FFmpeg is installed separately under its own licence."),
 
     ("h1", "Limits and known issues"),
     ("p", "These are listed openly so nobody is surprised."),
@@ -440,6 +501,7 @@ BLOCKS = [
         ["Editing", "One fixed crop per clip, no jump cuts, no voice-over, no built-in music library. Loudness lands between -14 and -16 LUFS on short clips."],
         ["Android", "Preview only. Photos and videos. Signed with a test key. About 21 MB. The 0.10.0 features (joined videos, reshape and cut-out, subtitle import) were tried on one phone with test clips only."],
         ["Plans and joined videos", "Nothing picks themes or scenes from the picture, so tags are yours. The phone has no speech recognition. The smile check is a prototype. There is no link to Google Drive (private folders), Notion, Buffer or an editing service; plans leave as files. HDR and 10-bit video is turned into 8-bit without tone mapping on Windows."],
+        ["Feelings and music video", "Source only; not in the packaged 1.2.0 zip. Feelings are estimates and their accuracy was not measured. Excited and Calm need at least 8 videos. The beat finder assumes a steady tempo. Tried on stock clips, click tracks and synthetic speech, not on real songs, real speech, Hindi speech or a real 1,000-file folder. Photos are not used in the video. No captions from song lyrics. Whisper small was not downloaded."],
         ["Other AI tools", "Codex, Cursor and Antigravity instructions exist but were not tested on those tools."],
     ], [2.7, 9.3]),
 
@@ -464,7 +526,7 @@ BLOCKS = [
     ("p", "**Will it change or delete my originals?** No. It only reads them and writes copies."),
     ("p", "**Does it need the internet?** Not to sort or find people. Only the installation and the optional speech model download need it."),
     ("p", "**Does it upload my photos or faces?** No. Everything runs on the computer."),
-    ("p", "**Can I stop a scan?** Yes. Click **Stop scan**. Run it again later: finished files are skipped."),
+    ("p", "**Can I stop a scan?** Yes. Click **Stop**. Run it again later: finished files are skipped."),
     ("p", "**Can I run it again after adding videos?** Yes. It only handles new files and skips copies already made."),
     ("p", "**Does it move files to the platform folders?** No. It copies. If you want to remove the originals afterwards, do it yourself once you are sure."),
     ("p", "**How accurate is the person search?** In a test of 1,751 photos, the biggest group (470 photos) was checked by eye and was one man, and reference-photo searches returned consistent people. It is very good but not perfect. People seen only in profile, briefly or very small can be missed. Check the result before sending it to a client."),
@@ -527,5 +589,6 @@ BLOCKS = [
         ["Android 0.5.0 to 0.8.8", "21 December 2026", "Videos in the library with duration and shape filters, a photo editor, a video trim editor, saved filter presets, face search in videos."],
         ["Android 0.9.0", "23 December 2026", "Tags, moments, trips, a smile-suggestion prototype, and shot plans exported as CSV and JSON. Windows source gets the same tags, moments and plan commands."],
         ["Android 0.10.0 (source and APK, preview)", "23 December 2026", "Reshape and cut out a middle part, one video from a plan, subtitle import with searchable transcripts, board CSV and posting checklist. Windows source (not in the packaged zip): `shots-render`, `edit.py subs`, `trips` and `smiles`. The Android parts were tried on one phone with test clips only."],
+        ["Windows source (not packaged)", "26 December 2026", "Sort by feeling (Happy, Surprised, Sad, Angry from faces; Excited and Calm from sound and motion), a Feeling filter, and a music video cut to the beat of a song with captions in seven looks, written from speech or by Claude. Desktop window gets Find feelings and Make a video. Tried on stock clips and synthetic sound only."],
     ], [2.2, 3, 7]),
 ]

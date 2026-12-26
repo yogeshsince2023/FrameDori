@@ -15,6 +15,8 @@ Filter by person, compatibility preset, display ratio and type (photos / videos)
 
 **Rename** labels a group. **Merge** combines duplicate groups and keeps their face examples for future matches.
 
+**Find feelings** marks every file Happy, Surprised, Sad or Angry (from the faces) and Excited or Calm (from sound and motion); the **Feeling** box then filters the list. **Make a video…** cuts the selected videos (or every video the filters match) to the beat of a song you choose, in the caption look you pick, with a preview of each look. It can also write a brief for Claude and render the edit Claude sends back.
+
 ## Command line
 
 ```bash
@@ -30,6 +32,17 @@ Filter by person, compatibility preset, display ratio and type (photos / videos)
 Filters: `--person` (repeat for AND), `--preset reels|feed|youtube|facebook`, `--ratio`, `--orientation`, `--type`, `--min-res`, `--min-len`, `--max-len`, `--audio`, `--people none|solo|group`, `--since`, `--until`, `--name`. Output is JSON. Full table in `.claude/skills/media-autofilter/SKILL.md`.
 
 `sort` copies videos into the platform folders made inside the source folder (`instagram`, `facebook`, `youtube`, `tiktok`, `linkedin`). A video that fits several platforms goes once into a combined folder (`instagram + facebook`, or `all platforms`). Videos that fit none stay put and are listed. Platform and combined folders are never scanned as originals.
+
+## Feelings and music videos
+
+```bash
+.venv/Scripts/python sorter/cli.py feelings    <folder> [--no-energy]
+.venv/Scripts/python sorter/cli.py reel        <folder> --music <song|folder> [--video FILE] [--dest 9:16] [--seconds 30] [--style bold] [--captions none|speech] [--title TEXT]
+.venv/Scripts/python sorter/cli.py reel-brief  <folder> --music <song|folder> --out <dir> [--listen]
+.venv/Scripts/python sorter/cli.py reel-render <folder> <edit.json> --music <song|folder> --out <file.mp4>
+```
+
+`feelings` needs `sorter/models/emotion-ferplus-8.onnx` (FER+, Apache-2.0, license in `sorter/models/FERPlus-LICENSE`, SHA-256 `a2a2ba6a335a3b29c21acb6272f962bd3d47f84952aaffa03b60986e04efa61c`). `--feeling` then works in `find`, `export` and `sort`. `reel` finds the beat of the song, cuts the clips on it and burns in captions (looks: clean, bold, pop, karaoke, label, soft, type). The beat finder, caption looks and render are in `sorter/reel.py`, `sorter/edit.py` and `sorter/compose.py`. Tried on click tracks, synthetic speech and stock clips only.
 
 ## Editing (`edit.py`)
 

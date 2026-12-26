@@ -29,7 +29,8 @@ MIN_MOMENT_MS = 500
 
 THEMES = ("Mountains", "Beach", "Street food", "City", "Forest", "Sunset", "Temple", "Market", "Road trip", "Water",
           "Snow", "Night", "Family", "Food", "Wildlife", "Architecture")
-MOODS = ("Happy", "Funny", "Emotional", "Calm", "Energetic", "Nostalgic", "Cinematic", "Adventurous", "Dramatic")
+MOODS = ("Happy", "Funny", "Emotional", "Calm", "Energetic", "Nostalgic", "Cinematic", "Adventurous", "Dramatic",
+         "Excited", "Surprised", "Sad", "Angry")   # the last four: the feelings feelings.py finds (the phone app lists the first nine)
 EXPRESSIONS = ("Smiling", "Broad smile", "Surprised-looking", "Neutral-looking", "Frowning")
 CATALOG = {"theme": THEMES, "mood": MOODS, "expression": EXPRESSIONS, "custom": ()}
 DESTINATIONS = {"9:16": ("Reels / Shorts 9:16", 9 / 16), "16:9": ("YouTube 16:9", 16 / 9),

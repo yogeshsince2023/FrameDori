@@ -10,7 +10,7 @@ Read this file first to see what exists, where it lives and what is left, withou
 4. Claude edits the video.
 5. The client approves it.
 
-Steps 1 and 2 are built. Step 3 and the editing part of step 4 are built, but not tested on real client footage. Step 5 is not started.
+Steps 1 and 2 are built, and sorting by feeling was added on 2026-12-26. Step 3 (music and captions) and the editing part of step 4 are built, including a music video cut to the beat of a song with captions in seven looks, and a brief that hands the edit to the owner's own Claude. None of it is tested on real client footage or real songs. Step 5 is not started.
 
 ## Status
 
@@ -26,6 +26,7 @@ Steps 1 and 2 are built. Step 3 and the editing part of step 4 are built, but no
 | Client package: install the skill on a client's computer, with setup and self-repair | Built for Windows and tested with a clean install from the zip. Mac steps are written but untested. | `build_skill.py`, `dist/` |
 | Client approval of finished videos | Not planned: clients run the skill themselves | |
 | Android app 0.10.0 (branch `feature/compose-v0.10`, local only, not pushed) | Tags, moments, trips, shot plans, reshape and cut-out editor, plan-to-video, subtitle import and transcript search, board CSV and checklist. Unit tests, lint and release build pass. **Run on the owner's phone with synthetic clips on 2026-12-26: everything tried worked (see that entry); not tried on real footage, other phones, Drive items or a .vtt file.** | `android/`, `PLAN-0.10.md` |
+| Windows: sort by feeling, music video with captions | Built: `feelings` (Happy, Surprised, Sad, Angry from faces; Excited, Calm from sound and motion), `reel` (cuts clips to the beat of a song, seven caption looks, words from speech or written text), `reel-brief` and `reel-render` (hand the edit to the owner's own Claude), and the desktop screens (Feeling box, Find feelings, Make a video). Self-checks pass; the window was driven from a script on stock and synthetic clips. **Not tried on real songs, real speech, a real 1000-file folder or by hand in the window; emotion accuracy is not measured; the packaged EXE and skill zip were not rebuilt.** | `sorter/feelings.py`, `sorter/reel.py`, `sorter/edit.py`, `sorter/compose.py`, `sorter/app.py` |
 | Windows: join planned shots, subtitles, trips, smile suggestions | Built (`shots-render`, `edit.py subs`, `trips`, `--trip`, `smiles`); self-checks and a synthetic-clip run pass. **Not tried on real phone footage or real faces; the packaged EXE and skill zip were not rebuilt.** | `sorter/compose.py`, `sorter/cli.py`, `sorter/SKILL.md` |
 
 ## Project layout
@@ -42,11 +43,13 @@ video automation/
     cli.py           command line Claude runs; every command prints JSON
     edit.py          transcribe + render one post (captions, text, music, shape); prints JSON
     app.py           desktop app
+    feelings.py      Happy / Surprised / Sad / Angry from faces (FER+), Excited / Calm from sound and motion
+    reel.py          beat finder, shot planner and render for a music video; the brief for Claude and the render of Claude's edit
     doctor.py        setup check: a real scan + sort + render of a generated clip; JSON "ready"
     test_library.py  self-checks: .venv/Scripts/python sorter/test_library.py
     SKILL.md         the skill as shipped to clients (commands via uv, setup, "When something fails")
     pyproject.toml, uv.lock, .python-version   the client's Python and package versions, pinned
-    models/          face models: YuNet detector (MIT) and SFace matcher (Apache-2.0)
+    models/          face models: YuNet detector (MIT) and SFace matcher (Apache-2.0); emotion model FER+ (Apache-2.0, 35 MB, added 2026-12-26)
     README.md        user documentation for the sorter
   .venv/             Python 3.12 for this project: the dev skill and the desktop app
   dist/              the package to share: media-autofilter/ and media-autofilter-<version>.zip
@@ -167,6 +170,14 @@ video automation/
   - `shots-render` converts 10-bit and HDR sources to 8-bit without tone mapping;
   - there is no link to Drive (private folders), Notion, Buffer, Descript, vidIQ or VideoDB: plans leave as JSON, CSV, a board CSV and a checklist file.
 
+- Feelings and music videos (Windows, 2026-12-26):
+  - feelings are estimates: a neutral, turned-away or tiny face gets none, and accuracy against labelled faces was not measured; Excited and Calm compare the videos of one folder with each other and need at least 8;
+  - the beat finder assumes a steady tempo and was checked on synthetic click tracks only, so a real song that speeds up, or one with a soft beat, may be cut off the beat (the answer then says so when it finds no clear beat);
+  - a video uses videos only (no photos); a clip's default window starts 15% in, so early speech can be missed; `--captions speech` uses the base speech model, checked on synthetic speech only, and Hindi speech was not tried (written Hindi captions were);
+  - no captions from song lyrics, and no choice of shots from what the picture shows;
+  - Whisper small was offered and declined for now, so it is not downloaded;
+  - the desktop dialog runs the same commands as the skill and has no Stop button while a video renders.
+
 ## Next
 
 0. 0.10.0 was run on the owner's phone with disposable clips on 2026-12-26 and needed no fix (the entry of that date lists what is still unchecked). Decide whether to push `feature/compose-v0.10` or open a pull request (not done: waiting for the owner's yes). Still to decide with the owner: an automatic theme/scene model and its download, on-phone speech recognition, private Drive access, and the two unanswered questions from the shared chat (folder structure and theme list).
@@ -174,6 +185,7 @@ video automation/
 2. Install the package on a real client PC and run "set up media-autofilter" end to end, including the winget installs.
 3. Test the Mac setup on a Mac.
 4. Possible upgrades: jump cuts and filler removal, a crop that follows a moving person, voiceover, brand presets per client (fonts and colours).
+5. Try `feelings` and `reel` on a real folder, with real songs and real recordings, and look at the first result before posting. Decide whether to rebuild the Windows EXE and the skill zip (version 1.3.0) and whether to download Whisper small. After that, the planned simplify pass on both apps (plain wording, a status strip on the desktop that shows what is running, fewer actions in the phone's selection bar).
 
 ## Log
 
@@ -299,3 +311,11 @@ video automation/
   - No crash or ANR in logcat during the whole run.
   Not checked: a `.vtt` import on the phone (only the unit tests cover it); a Drive item in a plan; whether the owner's own tags and moments survived the upgrade (I did not open personal items); whether the spreadsheet opens the CSV files (read as text only); sound sync across a cut (the test tone is continuous, so a shift would not show); a choice between crop and black bars (neither the plan sheet nor the editor offered one, so the bars path was not run); clips longer than 14 s, 4K or HDR sources, other phones, low-memory phones, Cancel during a make-video run, screen rotation during an export. The Windows commands still have not been tried on real phone footage.
   Cleanup: the test clips, subtitle files, the four made videos and the four exported plan files were deleted from the phone, the test moment and both transcripts were removed in the app, and a rescan returned the library to 172 videos (the photo count went up by 7 because of the owner's own new photos). Nothing is pushed.
+- **2026-12-26 (Windows: sort by feeling, music video, captions)** The main feature the owner asked for, built with no connector and no online service. Everything runs on this PC.
+  - **Sort by feeling.** `sorter/feelings.py` and `cli.py feelings`. The FER+ model (`sorter/models/emotion-ferplus-8.onnx`, 35,040,571 bytes, SHA-256 `a2a2ba6a...efa61c`, Apache-2.0, downloaded after the owner said yes) reads the face crops the scan already stored and marks files Happy, Surprised, Sad or Angry (a file gets a feeling when it is at least 35% of what its faces show on average). Excited and Calm are worked out from loudness and motion compared with the other videos and need at least 8 videos. They are saved as automatic tags and never replace the owner's tags. `--feeling` works in `find`, `export`, `sort` and `shots`, and `export --by` takes `person/feeling/ratio` (or any shorter part of it), so one run can sort copies into person, then feeling, then shape folders.
+  - **Caption looks.** Seven in `edit.THEMES`: clean, bold, pop (one word at a time), karaoke, label, soft, type (typewriter). The picture of each look was rendered and looked at; Hindi text uses Nirmala UI and its line breaks are covered by the self-checks, but a finished Hindi video was not looked at in full.
+  - **Music video.** `sorter/reel.py` and `cli.py reel`: finds the beat of a song from the sound alone (numpy only), cuts the chosen clips into shots that are whole numbers of beats long on the 30 fps frame grid, joins them in one pass with the song (it fades in and out and the loudness is levelled) and burns in the captions. `--captions speech` uses faster-whisper "base" on the clips' own speech and keeps the voices under the song; `--title` adds a heading. Checked: click tracks at 75, 90, 100, 120 and 140 BPM (tempo within 0.05 BPM, first beat within one frame after a 20 ms calibration); a 20 s video whose scene changes fell on the beat clicks to within a frame; speech captions on three synthetic speech clips (16 words found, karaoke look, silent clip skipped); a hand-edited plan with off-beat cuts was moved onto the beat.
+  - **Claude hand-off (the owner's own Claude plan).** `reel-brief` writes `brief.md`, `clips.json` and `draft.json`; Claude writes an `edit.json`; `reel-render` moves the cuts onto the beat and renders it. Not run with Claude writing the edit from a real brief on real footage, only with an edit written by hand from the draft.
+  - **Desktop.** Feeling box, **Find feelings**, **Make a video…** (song or folder of songs, shape, length, captions, language, how to fit, title, caption look with a picture of it, then Make my video, Brief for Claude, Use Claude's edit, Play the video). The footer and the paging row are now packed before the lists, so a 760 px window shows them (before, they were pushed out of view). Driven from a script on stock clips: Find feelings (5 of 7 files marked Happy; nobody checked each by eye), the Feeling filter, and a 15 s 9:16 video made through the dialog.
+  - **Checks and packaging.** `test_library.py` has `check_feelings` and `check_reel`; the whole file prints "all checks passed" (about 50 s). `build_skill.py` now lists `feelings.py`, `reel.py` and the emotion model; `build_app.py` already bundles the whole models folder. The EXE and the skill zip were not rebuilt.
+  - **Not tried:** real songs (this PC has no music; only synthetic click tracks), real speech recordings, Hindi speech, a real 1000-file folder, Excited and Calm on a real folder of 8 or more videos, the window clicked by hand, a Claude-written edit from a real brief. Nothing is pushed.

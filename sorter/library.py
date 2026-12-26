@@ -98,7 +98,9 @@ CREATE TABLE IF NOT EXISTS trip(
 # media_tag and moment are keyed by file path, not by video.id: a re-scan of a changed file re-inserts its video row,
 # and a foreign key would wipe the user's tags with it. Tags of files that no longer exist are left alone.
 # Added later; filled without re-reading old photos. `sharp`/`bright` come from a video's sampled frames.
-EXTRA_COLUMNS = (("fingerprint", "TEXT"), ("sharp", "REAL"), ("bright", "REAL"))
+EXTRA_COLUMNS = (("fingerprint", "TEXT"), ("sharp", "REAL"), ("bright", "REAL"), ("loud", "REAL"), ("motion", "REAL"))
+# The feelings feelings.py can write as mood tags; where() and export() read them back by these names.
+FEELINGS = ("Happy", "Excited", "Surprised", "Sad", "Angry", "Calm")
 LOW_BRIGHT = 25     # a clip whose frames average darker than this (0-255) is treated as black / unusable
 LOW_SHARP = 40      # median Laplacian variance of a clip's frames below this means out of focus or smeared
 NEW_COLUMNS = (("kind", "TEXT"), ("bucket", "TEXT"), ("has_audio", "INTEGER"), ("created", "TEXT"))
@@ -512,7 +514,7 @@ def cluster(db):
             db.executemany("INSERT OR IGNORE INTO appearance VALUES(?,?)", ((v, owner) for v in videos))
 
 def where(people=(), preset="all", ratio=None, orientation=None, kind=None, min_res=None,
-          min_len=None, max_len=None, audio=None, count=None, since=None, until=None, name=None):
+          min_len=None, max_len=None, audio=None, count=None, since=None, until=None, name=None, feeling=None):
     """SQL WHERE clause over table `video` for the filters given. People are AND-ed."""
     terms, args = [], []
     def add(term, *values):
@@ -546,6 +548,8 @@ def where(people=(), preset="all", ratio=None, orientation=None, kind=None, min_
         add("created<=?", until + " 99")  # a bare date includes that whole day
     if name:
         add("path LIKE ?", f"%{name}%")
+    if feeling:   # a confirmed mood tag of that name: found by feelings.py or added by hand
+        add("video.path IN (SELECT path FROM media_tag WHERE kind='mood' AND state='confirmed' AND name=?)", feeling)
     return (" WHERE " + " AND ".join(terms)) if terms else "", args
 
 NAMES = "(SELECT group_concat(p.name, ', ') FROM person p JOIN appearance a ON p.id=a.person WHERE a.video=video.id) names"
@@ -638,8 +642,9 @@ def export_file(source, directory, link=False):
     raise OSError("Too many files with the same name")
 
 def export(db, ids, base, by="ratio", only=(), link=False, report=lambda msg: None):
-    """Put files under base/[person]/[ratio]/. `by`: 'ratio', 'person' or 'person/ratio'.
-    With `only`, person folders are limited to those people; files with nobody go to 'No people'."""
+    """Put files under base/[person]/[feeling]/[ratio]/. `by`: any of 'person', 'feeling', 'ratio' joined with '/'.
+    With `only`, person folders are limited to those people; files with nobody go to 'No people'.
+    A file with two feelings is copied into both folders; one with none goes to 'No feeling found'."""
     base = base.resolve()
     done, issues = [], []
     for i, vid in enumerate(ids, 1):
@@ -650,14 +655,20 @@ def export(db, ids, base, by="ratio", only=(), link=False, report=lambda msg: No
             people = db.execute("SELECT p.id,p.name FROM person p JOIN appearance a ON p.id=a.person "
                                 "WHERE a.video=? ORDER BY p.id", (vid,)).fetchall()
             folders = [person_folder(p["id"], p["name"]) for p in people if not only or p["id"] in only] or ["No people"]
+        feelings = [None]
+        if "feeling" in by:
+            feelings = [t["name"] for t in db.execute(
+                "SELECT DISTINCT name FROM media_tag WHERE path=? AND kind='mood' AND state='confirmed' AND name IN (%s) ORDER BY name"
+                % ",".join("?" * len(FEELINGS)), (row["path"], *FEELINGS))] or ["No feeling found"]
         for folder in folders:
-            target_dir = base / (folder or "") / (row["bucket"].replace(":", "x") if "ratio" in by else "")
-            try:
-                if not target_dir.resolve().is_relative_to(base):
-                    raise OSError("Output folder points outside the chosen destination")
-                done.append(str(export_file(Path(row["path"]), target_dir, link)))
-            except OSError as exc:
-                issues.append(f"{row['path']} — {exc}")
+            for feeling in feelings:
+                target_dir = base / (folder or "") / (feeling or "") / (row["bucket"].replace(":", "x") if "ratio" in by else "")
+                try:
+                    if not target_dir.resolve().is_relative_to(base):
+                        raise OSError("Output folder points outside the chosen destination")
+                    done.append(str(export_file(Path(row["path"]), target_dir, link)))
+                except OSError as exc:
+                    issues.append(f"{row['path']} — {exc}")
     return done, issues
 
 # Platform folders for sort(): folder name -> (other names it goes by, shapes it takes as-is).

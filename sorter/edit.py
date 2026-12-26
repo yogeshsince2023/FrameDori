@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import library
@@ -42,20 +43,31 @@ def fail(message):
 
 # ---------- transcribe
 
-def transcribe(video, job, model_name="base", language=None):
+_MODELS = {}   # loaded speech models, kept so a video made of many shots loads one only once
+_NO_GPU = []
+
+def recognise(media, model_name="base", language=None):
+    """([{word, start, end}], language heard) for the speech in a video or audio file. language None = detect it."""
     from faster_whisper import WhisperModel
+    def run(device, compute):
+        if (model_name, device) not in _MODELS:
+            _MODELS[model_name, device] = WhisperModel(model_name, device=device, compute_type=compute)
+        segments, meta = _MODELS[model_name, device].transcribe(str(media), word_timestamps=True, language=language,
+                                                                vad_filter=True)
+        return [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
+                for s in segments for w in (s.words or []) if w.word.strip()], meta.language
+    if not _NO_GPU:
+        try:
+            return run("cuda", "float16")
+        except Exception:  # no usable GPU (or its libraries): CPU is slower but always works
+            _NO_GPU.append(True)
+    return run("cpu", "int8")
+
+def transcribe(video, job, model_name="base", language=None):
     info = library.probe(video)
     words, lang = [], None
     if info["has_audio"]:
-        def run(device, compute):
-            model = WhisperModel(model_name, device=device, compute_type=compute)
-            segments, meta = model.transcribe(str(video), word_timestamps=True, language=language, vad_filter=True)
-            return [{"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
-                    for s in segments for w in (s.words or []) if w.word.strip()], meta.language
-        try:
-            words, lang = run("cuda", "float16")
-        except Exception:  # no usable GPU (or its libraries): CPU is slower but always works
-            words, lang = run("cpu", "int8")
+        words, lang = recognise(video, model_name, language)
     job.mkdir(parents=True, exist_ok=True)
     data = {"source": str(video), "language": lang, "words": words}
     (job / "words.json").write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -88,16 +100,98 @@ def lines(words, per_line):
         group.append(w)
         nxt = words[i + 1] if i + 1 < len(words) else None
         if (len(group) >= per_line or nxt is None or nxt["start"] - w["end"] > 0.6
-                or w["word"][-1:] in ".?!,"):
+                or w["word"][-1:] in ".?!," or w.get("br")):   # br: the last word of a caption written by hand
             yield group
             group = []
+
+TEAL, INK, CLEAR = "&H00C8E62E", "&H00201A17", "&HFF000000"
+# Caption themes. size: share of the short side. edge: (least pixels, share of the size) of the outline or box padding.
+# how: line = the whole line at once, sweep = each word fills as it is spoken, word = one word at a time,
+# type = letters appear as they are spoken. col: primary, secondary, outline (or box), shadow colour.
+THEMES = {
+    "clean":   dict(label="Clean", font="Arial", size=0.06, col=(WHITE, WHITE, SHADE, SHADE), border=3, edge=(2, 0.2),
+                    shadow=0, upper=False, how="line"),
+    "bold":    dict(label="Bold pop", font="Arial Black", size=0.075, col=(YELLOW, WHITE, BLACK, SHADE), border=1,
+                    edge=(3, 1 / 14), shadow=2, upper=True, how="sweep", k="k"),
+    "pop":     dict(label="One word", font="Arial Black", size=0.11, col=(WHITE, WHITE, BLACK, SHADE), border=1,
+                    edge=(4, 0.1), shadow=3, upper=True, how="word"),
+    "karaoke": dict(label="Sing-along", font="Segoe UI", size=0.07, col=(TEAL, WHITE, BLACK, SHADE), border=1,
+                    edge=(3, 0.08), shadow=2, upper=False, how="sweep", k="kf"),
+    "label":   dict(label="Label", font="Arial Black", size=0.055, col=(INK, INK, YELLOW, SHADE), border=3,
+                    edge=(6, 0.22), shadow=0, upper=True, how="line"),
+    "soft":    dict(label="Soft", font="Segoe UI", size=0.058, col=(WHITE, WHITE, CLEAR, "&H90000000"), border=1,
+                    edge=(0, 0), shadow=3, upper=False, how="line", fade=True),
+    "type":    dict(label="Typewriter", font="Consolas", size=0.058, col=(WHITE, CLEAR, BLACK, SHADE), border=1,
+                    edge=(3, 0.07), shadow=2, upper=False, how="type"),
+}
+THEME_NAMES = tuple(THEMES)
+
+def devanagari(text):
+    """Hindi needs a font that has its letters: the caption fonts above do not."""
+    return "{\\fnNirmala UI}" if any("\u0900" <= ch <= "\u097f" for ch in text) else ""
+
+def theme_events(th, name, groups, words):
+    """The Dialogue lines for the caption words, in this theme's way of showing them."""
+    events, how = [], th["how"]
+    fix = (lambda s: s.upper()) if th["upper"] else (lambda s: s)
+    fade = "{\\fad(150,150)}" if th.get("fade") else ""
+    def put(start, end, body, text):
+        events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,{devanagari(text)}{fade}{body}")
+    if how == "word":
+        for i, x in enumerate(words):
+            nxt = words[i + 1]["start"] if i + 1 < len(words) else None
+            end = x["end"] + 0.12 if nxt is None or nxt - x["end"] > 0.35 else nxt
+            if nxt is not None:
+                end = min(end, nxt)
+            put(x["start"], max(end, x["start"] + 0.2),
+                f"{{\\fscx70\\fscy70\\t(0,90,\\fscx100\\fscy100)}}{ass_text(fix(x['word']))}", x["word"])
+        return events
+    for n, g in enumerate(groups):
+        start, end = g[0]["start"], g[-1]["end"]
+        if n + 1 < len(groups) and groups[n + 1][0]["start"] - end < 1.0:
+            end = groups[n + 1][0]["start"]   # no flicker between lines spoken back to back
+        text = " ".join(x["word"] for x in g)
+        span = lambda i, x: max(1, round(((g[i + 1]["start"] if i + 1 < len(g) else end) - x["start"]) * 100))
+        if how == "sweep":   # \k / \kf: each word fills in as it is spoken
+            body = " ".join(f"{{\\{th['k']}{span(i, x)}}}{ass_text(fix(x['word']))}" for i, x in enumerate(g))
+        elif how == "type":   # a Dialogue per letter; the letters still to come are drawn invisible so the line does not shift
+            chars = []
+            for i, x in enumerate(g):
+                stop = min(x["end"], g[i + 1]["start"]) if i + 1 < len(g) else x["end"]
+                units = []   # a letter with its combining marks is one step, so Hindi vowel signs do not appear alone
+                for c in x["word"]:
+                    if units and unicodedata.category(c)[0] == "M":
+                        units[-1] += c
+                    else:
+                        units.append(c)
+                n = max(len(units), 1)
+                chars += [(c, x["start"] + (stop - x["start"]) * j / n) for j, c in enumerate(units)]
+                if i + 1 < len(g):
+                    chars.append((" ", stop))
+            for k, (_, t0) in enumerate(chars):
+                t1 = chars[k + 1][1] if k + 1 < len(chars) else end
+                if t1 - t0 >= 0.02:
+                    put(t0, t1, ass_text("".join(c for c, _ in chars[: k + 1])) + "{\\alpha&HFF&}"
+                        + ass_text("".join(c for c, _ in chars[k + 1:])), text)
+            continue
+        else:
+            body = ass_text(fix(text))
+        put(start, end, body, text)
+    return events
 
 def build_ass(w, h, words, style, per_line, texts):
     short = min(w, h)
     portrait = h > w
-    cap_size = int(short * (0.075 if style == "bold" else 0.06))
     margin = int(h * (0.22 if portrait else 0.08))   # above the Reels/Shorts buttons and description
     title = int(short * 0.1)
+    theme = THEMES.get(style)
+    cap_style = ""
+    if theme:
+        cap = int(short * theme["size"])
+        p, s, o, b = theme["col"]
+        floor, share = theme["edge"]
+        cap_style = (f"Style: {style},{theme['font']},{cap},{p},{s},{o},{b},-1,0,0,0,100,100,0,0,{theme['border']},"
+                     f"{max(floor, int(cap * share))},{theme['shadow']},2,60,60,{margin},1\n")
     head = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -107,27 +201,14 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: bold,Arial Black,{cap_size},{YELLOW},{WHITE},{BLACK},{SHADE},-1,0,0,0,100,100,0,0,1,{max(3, cap_size // 14)},2,2,60,60,{margin},1
-Style: clean,Arial,{cap_size},{WHITE},{WHITE},{SHADE},{SHADE},-1,0,0,0,100,100,0,0,3,{max(2, cap_size // 5)},0,2,80,80,{margin},1
-Style: title,Arial Black,{title},{WHITE},{WHITE},{BLACK},{SHADE},-1,0,0,0,100,100,0,0,1,{max(3, title // 12)},3,8,70,70,{int(h * 0.12)},1
+{cap_style}Style: title,Arial Black,{title},{WHITE},{WHITE},{BLACK},{SHADE},-1,0,0,0,100,100,0,0,1,{max(3, title // 12)},3,8,70,70,{int(h * 0.12)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events = []
-    if style != "none":
-        groups = list(lines(words, per_line))
-        for n, g in enumerate(groups):
-            start, end = g[0]["start"], g[-1]["end"]
-            if n + 1 < len(groups) and groups[n + 1][0]["start"] - end < 1.0:
-                end = groups[n + 1][0]["start"]   # no flicker between lines spoken back to back
-            if style == "bold":   # \k: each word turns yellow as it is spoken
-                body = " ".join(
-                    f"{{\\k{max(1, round(((g[i + 1]['start'] if i + 1 < len(g) else end) - x['start']) * 100))}}}"
-                    f"{ass_text(x['word'].upper())}" for i, x in enumerate(g))
-            else:
-                body = ass_text(" ".join(x["word"] for x in g))
-            events.append(f"Dialogue: 0,{ass_time(start)},{ass_time(end)},{style},,0,0,0,,{body}")
+    if theme:
+        events += theme_events(theme, style, list(lines(words, per_line)), words)
     for t in texts:
         align = {"top": 8, "center": 5, "bottom": 2}[t.get("at", "top")]
         events.append(f"Dialogue: 1,{ass_time(t['start'])},{ass_time(t['end'])},title,,0,0,0,,"
@@ -221,8 +302,8 @@ def check_plan(plan):
         raise ValueError("The plan needs a \"source\" video.")
     if plan.get("fit", "crop") not in ("crop", "blur"):
         raise ValueError("fit must be crop or blur")
-    if plan.get("captions", "none") not in ("bold", "clean", "none"):
-        raise ValueError("captions must be bold, clean or none")
+    if plan.get("captions", "none") not in (*THEME_NAMES, "none"):
+        raise ValueError(f"captions must be none or one of: {', '.join(THEME_NAMES)}")
     for t in plan.get("texts", []):
         if not {"text", "start", "end"} <= set(t) or t.get("at", "top") not in ("top", "center", "bottom"):
             raise ValueError(f"Each text needs text, start, end and at top|center|bottom: {t}")

@@ -480,7 +480,241 @@ def check_render():
         except ValueError:
             pass
 
+def check_feelings():
+    """Feeling tags: the face model's shares, the relative sound-and-motion pass, and the filter and folders that read them."""
+    import shutil
+    import subprocess
+    import cv2
+    import numpy as np
+    import feelings
+    p = feelings.softmax(np.array([2.0, 0.0, -1.0]))
+    assert abs(p.sum() - 1) < 1e-6 and p.argmax() == 0
+    shares = lambda **kw: [kw.get(c, 0.0) for c in feelings.CLASSES]
+    assert feelings.face_feelings(shares(happiness=0.6, neutral=0.4)) == ["Happy"]
+    assert feelings.face_feelings(shares(neutral=0.9, sadness=0.1)) == []          # mostly neutral faces earn no tag
+    assert feelings.face_feelings(shares(happiness=0.4, surprise=0.4, neutral=0.2)) == ["Happy", "Surprised"]
+    # Excited / Calm are relative to the other clips: the busiest are Excited, the quietest Calm, the middle neither
+    measures = {f"c{i}": (-40.0 + 3 * i, 0.01 * (i + 1)) for i in range(10)}
+    tags = feelings.energy_tags(measures)
+    assert tags["c9"] == "Excited" and tags["c0"] == "Calm" and "c5" not in tags
+    assert feelings.energy_tags({k: measures[k] for k in list(measures)[:5]}) == {}       # too few to compare
+    assert "silent" not in feelings.energy_tags({**measures, "silent": (None, None)})
+    if feelings.ready():   # the real model loads in OpenCV and answers for any picture
+        net = cv2.dnn.readNetFromONNX(str(feelings.MODEL))
+        ok, jpg = cv2.imencode(".jpg", np.random.default_rng(0).integers(0, 255, (80, 80, 3), dtype=np.uint8))
+        shares_out = feelings.face_probs(net, jpg.tobytes())
+        assert len(shares_out) == len(feelings.CLASSES) and abs(shares_out.sum() - 1) < 1e-4
+        assert feelings.face_probs(net, b"not a picture") is None
+    else:
+        print("check_feelings: the face model file is missing, so the model part was skipped")
+    if shutil.which("ffmpeg"):   # a loud, moving clip measures higher than a silent still one
+        with tempfile.TemporaryDirectory() as tmp:
+            def clip(name, video, audio):
+                subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio,
+                                "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(Path(tmp) / name)],
+                               check=True, creationflags=library.FLAGS)
+            clip("busy.mp4", "testsrc2=size=320x240:rate=30", "sine=frequency=440")
+            clip("still.mp4", "color=c=gray:size=320x240:rate=30", "anullsrc=r=44100:cl=mono")
+            busy, still = (feelings.clip_energy(Path(tmp) / n) for n in ("busy.mp4", "still.mp4"))
+            assert busy[0] > still[0] + 20 and busy[1] > still[1] + 0.01, (busy, still)
+    # the filter and the folders read the same tags
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript(library.SCHEMA)
+    for name, kind in library.NEW_COLUMNS + library.EXTRA_COLUMNS:
+        db.execute(f"ALTER TABLE video ADD COLUMN {name} {kind}")
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp).resolve()
+        for i, (name, bucket) in enumerate((("a.mp4", "9:16"), ("b.mp4", "16:9"), ("c.mp4", "9:16")), 1):
+            (base / "src").mkdir(exist_ok=True)
+            (base / "src" / name).write_bytes(b"x" * 10)
+            db.execute("INSERT INTO video(id,path,bucket,kind) VALUES(?,?,?,'video')", (i, str(base / "src" / name), bucket))
+        def tag(name, mood, state="confirmed"):
+            db.execute("INSERT INTO media_tag(path,kind,name,state,origin) VALUES(?, 'mood', ?, ?, 'auto')",
+                       (str(base / "src" / name), mood, state))
+        tag("a.mp4", "Happy"); tag("a.mp4", "Excited"); tag("b.mp4", "Sad"); tag("c.mp4", "Happy", "suggested")
+        ids = lambda **f: [r[0] for r in db.execute("SELECT id FROM video" + library.where(**f)[0] + " ORDER BY id", library.where(**f)[1])]
+        assert ids(feeling="Happy") == [1] and ids(feeling="Sad") == [2] and ids(feeling="Calm") == []   # a suggestion is not a tag yet
+        assert ids(feeling="Happy", ratio="9:16") == [1] and ids(feeling="Sad", ratio="9:16") == []         # with the ratio filter
+        done, issues = library.export(db, [1, 2, 3], base / "out", by="feeling/ratio")
+        tree = sorted(Path(x).relative_to(base / "out").as_posix() for x in done)
+        assert tree == ["Excited/9x16/a.mp4", "Happy/9x16/a.mp4", "No feeling found/9x16/c.mp4", "Sad/16x9/b.mp4"] and not issues, tree
+        assert all((base / "src" / n).read_bytes() == b"x" * 10 for n in ("a.mp4", "b.mp4", "c.mp4"))   # originals untouched
+        # a manual mood tag survives a new run; an old automatic one is replaced
+        db.execute("INSERT INTO media_tag(path,kind,name,origin) VALUES(?, 'mood', 'Calm', 'manual')", (str(base / "src" / "b.mp4"),))
+        res = feelings.analyse(db, energy=False)
+        left = {(Path(r["path"]).name, r["name"]) for r in db.execute("SELECT path,name FROM media_tag WHERE kind='mood'")}
+        assert ("b.mp4", "Calm") in left and ("b.mp4", "Sad") not in left and res["files"] == 3, left
+
+def check_reel():
+    """A video from clips and a song: caption themes, the beat, cuts on the beat, the plan's checks, and the render."""
+    import json
+    import shutil
+    import subprocess
+    import wave
+    import numpy as np
+    import compose
+    import edit
+    import reel
+    import shotplan as sp
+    # every caption theme makes captions; Hindi letters and their vowel marks stay together in the typewriter theme
+    words = [{"word": w, "start": i * 0.4, "end": i * 0.4 + 0.35} for i, w in enumerate("best day ever with you".split())]
+    for name in edit.THEME_NAMES:
+        ass = edit.build_ass(1080, 1920, words, name, 3, [])
+        assert f"Style: {name}," in ass and ass.count("Dialogue:") >= 2, name
+    typed = edit.build_ass(1080, 1920, [{"word": "नमस्ते", "start": 0.0, "end": 1.2}], "type", 3, [])
+    assert typed.count("Dialogue:") == 4 and "Nirmala UI" in typed, typed
+    # words for hand-written captions: spread by length, and each caption ends its own line
+    cw = reel.cue_words([{"text": "ab cdef", "start_ms": 1000, "end_ms": 4000}, {"text": "xy", "start_ms": 4000, "end_ms": 5000}])
+    assert [(w["word"], w["start"], w["end"]) for w in cw] == [("ab", 1.0, 2.0), ("cdef", 2.0, 4.0), ("xy", 4.0, 5.0)]
+    assert [bool(w.get("br")) for w in cw] == [False, True, True] and [len(g) for g in edit.lines(cw, 3)] == [2, 1]
+    # the edit block of a plan from outside is checked
+    good = {"music": {"track": "s.wav", "start_s": 0.2}, "sound": "mix", "captions": {
+        "theme": "pop", "source": "cues", "cues": [{"text": "hi", "start_ms": 0, "end_ms": 500}]}}
+    reel.check_edit(good)
+    for bad in ({"music": {"track": "../x.wav"}}, {"captions": {"theme": "neon"}}, {"captions": {"source": "cues"}}, {"surprise": 1},
+                {"sound": "mix"}, {"title": "x" * 200}, {"fit": "zoom"}, {"texts": [{"text": "a", "start": 0, "end": 1, "at": "left"}]}):
+        try:
+            reel.check_edit(bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    # planning cuts on the beat (no files needed)
+    grid = {"bpm": 100.0, "period": 0.6, "first_beat": 0.17, "seconds": 40.0, "confident": True}
+    clip = lambda i, secs, moments=(): sp.Clip(id=f"c{i}.mp4", name=f"c{i}.mp4", ratio=9 / 16, duration_ms=round(secs * 1000), width=1080,
+                                               height=1920, has_audio=True, captured=f"2026-05-0{i} 10:00:00", path=f"c{i}.mp4",
+                                               moments=list(moments))
+    shots = reel.plan([clip(i, 9) for i in (3, 1, 2, 5, 4)], grid, "9:16", 30)
+    rows = shots["rows"]
+    assert shots["total_ms"] == 30000 and len(rows) == 8 and not shots["notes"], (shots["total_ms"], len(rows), shots["notes"])
+    names = [r["source_name"] for r in rows]
+    assert names == ["c1.mp4", "c1.mp4", "c2.mp4", "c2.mp4", "c3.mp4", "c3.mp4", "c4.mp4", "c5.mp4"] and rows[0]["role"] == "Hook"   # filmed order
+    cum = 0
+    for r in rows:
+        cum += r["out_ms"] - r["in_ms"]
+        assert r["cumulative_ms"] == cum and abs(cum / 600 - round(cum / 600)) * 600 < 34, r   # every cut within a frame of a beat
+        assert 0 <= r["in_ms"] and r["out_ms"] <= 9000 - 100, r
+    assert reel.shot_beats(0.5) == 6 and reel.shot_beats(1.0) == 4 and reel.shot_beats(0.3) == 12
+    many = reel.plan([clip(i, 9) for i in range(1, 10)], grid, "9:16", 8)
+    assert len(many["rows"]) == 2 and "best 2" in many["notes"][0]
+    tiny = reel.plan([clip(1, 9), clip(2, 0.4)], grid, "9:16", 6)
+    assert {r["source_name"] for r in tiny["rows"]} == {"c1.mp4"} and "c2.mp4: shorter than one beat" in tiny["notes"][0]
+    one = reel.plan([clip(1, 30)], grid, "9:16", 20)["rows"]   # one long clip: several windows that do not overlap
+    assert len(one) == 5 or len(one) == 6
+    spans = sorted((r["in_ms"], r["out_ms"]) for r in one)
+    assert all(b[0] >= a[1] - (a[1] - a[0]) * 0.3 for a, b in zip(spans, spans[1:])), spans
+    marked = reel.plan([clip(1, 20, [{"start_ms": 5000, "end_ms": 9000, "label": "toast"}])], grid, "9:16", 4)["rows"][0]
+    assert marked["in_ms"] == 5000 and "marked moment" in marked["reason"], marked
+    try:
+        reel.plan([clip(1, 0.4)], grid, "9:16", 6)
+        raise AssertionError("nothing usable")
+    except ValueError:
+        pass
+    # the beat of a click track, found from the sound alone
+    def click_wav(path, bpm, offset, seconds=30, sr=22050):
+        t = np.arange(int(seconds * sr)) / sr
+        x = 0.05 * np.sin(2 * np.pi * 220 * t)
+        k, burst = offset, np.exp(-np.arange(int(0.05 * sr)) / (0.01 * sr)) * np.sin(2 * np.pi * 1500 * np.arange(int(0.05 * sr)) / sr)
+        while k < seconds - 0.1:
+            i = int(k * sr)
+            x[i:i + len(burst)] += burst
+            k += 60 / bpm
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes((np.clip(x, -1, 1) * 30000).astype("<i2").tobytes())
+    if not shutil.which("ffmpeg"):
+        print("check_reel: sound and render parts skipped: ffmpeg is not installed")
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp).resolve()
+        song = tmp / "songs"
+        song.mkdir()
+        for bpm, off in ((120, 0.3), (90, 0.41)):
+            click_wav(song / f"click{bpm}.wav", bpm, off)
+            found = reel.beats(song / f"click{bpm}.wav")
+            err = ((found["first_beat"] - off + 30 / bpm) % (60 / bpm)) - 30 / bpm
+            assert abs(found["bpm"] - bpm) < 0.3 and abs(err) < 0.03 and found["confident"], (bpm, off, found)
+        assert [t.name for t in reel.tracks(song)] == ["click120.wav", "click90.wav"]
+        assert reel.pick_track(reel.tracks(song), 10).name == "click120.wav"   # equally long: the first by name
+        try:
+            reel.tracks(tmp / "nothing")
+            raise AssertionError("no tracks")
+        except ValueError:
+            pass
+        # the render: three synthetic clips (the middle one has no sound) and a song
+        folder = tmp / "shoot"
+        folder.mkdir()
+        for name, tone in (("a.mp4", True), ("b.mp4", False), ("c.mp4", True)):
+            cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30:duration=6"]
+            cmd += ["-f", "lavfi", "-i", "sine=frequency=330:duration=6", "-c:a", "aac"] if tone else []
+            subprocess.run(cmd + ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / name)], check=True, creationflags=library.FLAGS)
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript(library.SCHEMA)
+        for name, kind in library.NEW_COLUMNS:
+            db.execute(f"ALTER TABLE video ADD COLUMN {name} {kind}")
+        for i, (name, audio) in enumerate((("a.mp4", 1), ("b.mp4", 0), ("c.mp4", 1)), 1):
+            db.execute("INSERT INTO video(path,width,height,duration,kind,has_audio,created) VALUES(?,1080,1920,6.0,'video',?,?)",
+                       (str(folder / name), audio, f"2026-05-0{i} 10:00:00"))
+        rows = db.execute("SELECT * FROM video ORDER BY path").fetchall()
+        before = {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in folder.iterdir()}
+        doc, track, found = reel.prepare(db, folder, rows, song, seconds=9, track="click120.wav", style="pop", title="Hello")
+        assert track.name == "click120.wav" and abs(found["bpm"] - 120) < 0.3 and doc["edit"]["sound"] == "music"
+        assert sp.check(doc, folder, db)["ok"]   # it is an ordinary shot plan too
+        res = reel.render(doc, folder, db, tmp / "out" / "r.mp4", song)
+        got = library.probe(Path(res["output"]))
+        assert (got["width"], got["height"]) == (1080, 1920) and abs(got["duration"] - 9.0) < 0.2 and got["has_audio"], (res, got)
+        assert res["audio"] == "music only" and res["captions_burned_in"] and res["captions"]["texts"] == 1 and res["bpm"] == 120
+        # speech captions: each shot's words land on the output's timeline, after the shots before it
+        seen, heard = [], []
+        real_ass, real_speech = edit.build_ass, reel.speech_words
+        edit.build_ass = lambda w, h, ws, *rest: (seen.append(ws), real_ass(w, h, ws, *rest))[1]
+        reel.speech_words = lambda path, start, length, language=None: (
+            heard.append((Path(path).name, language)), ([{"word": "hello", "start": 0.2, "end": 0.6}, {"word": "brave", "start": 0.7, "end": 1.0}, {"word": "world", "start": 1.1, "end": 1.5}], "en"))[1]
+        try:
+            talk, _, _ = reel.prepare(db, folder, rows, song, seconds=9, track="click120.wav", style="karaoke", captions="speech")
+            assert talk["edit"]["sound"] == "mix"   # speech captions keep the voices
+            res2 = reel.render(talk, folder, db, tmp / "out" / "t.mp4", song)
+        finally:
+            edit.build_ass, reel.speech_words = real_ass, real_speech
+        assert res2["audio"] == "music, with the shots' sound under it" and res2["captions"] == {"words": 6, "language": "en", "texts": 0}, res2
+        assert [h[0] for h in heard] == ["a.mp4", "c.mp4"] and heard[1][1] == "en"   # the silent clip is not listened to; the language is kept
+        lengths = [(s["out_ms"] - s["in_ms"]) / 1000 for s in talk["plans"][0]["shots"]]
+        assert abs(seen[0][3]["start"] - (lengths[0] + lengths[1] + 0.2)) < 1e-6, (seen[0], lengths)
+        # a plan from elsewhere with cuts off the beat is moved onto it
+        loose = json.loads(json.dumps(doc))
+        loose["plans"][0]["shots"][0]["out_ms"] += 170
+        loose["plans"][0]["shots"][1]["out_ms"] -= 230
+        assert reel.snap(loose, folder, db) == 2
+        total = 0
+        for s in loose["plans"][0]["shots"]:
+            total += s["out_ms"] - s["in_ms"]
+            assert abs(total / 500 - round(total / 500)) * 500 < 34, loose["plans"][0]["shots"]
+        assert reel.snap(loose, folder, db) == 0 and reel.snap({"plans": []}, folder, db) == 0   # already on the beat; no tempo = nothing to do
+        # the brief for Claude, and an answer that comes back
+        made = reel.brief(rows, folder, db, track, found, "9:16", 9, tmp / "brief", doc)
+        assert made["clips_listed"] == 3 and Path(made["draft"]).is_file()
+        text = (tmp / "brief" / "brief.md").read_text(encoding="utf-8")
+        assert "click120.wav" in text and "reel-render" in text and "120 beats per minute" in text
+        assert [c["name"] for c in json.loads((tmp / "brief" / "clips.json").read_text(encoding="utf-8"))["clips"]] == ["a.mp4", "b.mp4", "c.mp4"]
+        answer = json.loads(Path(made["draft"]).read_text(encoding="utf-8"))
+        answer["edit"]["captions"] = {"theme": "label", "source": "cues", "cues": [{"text": "हम साथ", "start_ms": 200, "end_ms": 2200}]}
+        res3 = reel.render(answer, folder, db, tmp / "out" / "c.mp4", song / "click120.wav")   # a single file works as the music too
+        assert res3["captions"]["words"] == 2 and res3["captions_burned_in"]
+        for broken, expect in (({**doc, "edit": None}, "no \"edit\""), ({**doc, "edit": {"music": {"track": "nope.wav", "start_s": 0}}}, "not in")):
+            try:
+                reel.render(broken, folder, db, tmp / "out" / "never.mp4", song)
+                raise AssertionError(broken)
+            except ValueError as err:
+                assert expect in str(err), err
+        assert not (tmp / "out" / "never.mp4").exists() and not list((tmp / "out").glob(".framedori-render-*"))
+        assert {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in folder.iterdir()} == before   # the clips are only read
+
 if __name__ == "__main__":
+    check_reel()
+    check_feelings()
     check_subs()
     check_smiles()
     check_trips()

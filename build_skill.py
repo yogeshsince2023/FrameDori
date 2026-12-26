@@ -13,8 +13,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "sorter"
 FILES = ["SKILL.md", "pyproject.toml", "uv.lock", ".python-version",
-         "library.py", "cli.py", "edit.py", "compose.py", "app.py", "doctor.py", "presets.py", "shotplan.py", "test_library.py",
-         "models/yunet.onnx", "models/YuNet-LICENSE.md", "models/sface.onnx", "models/SFace-LICENSE"]
+         "library.py", "cli.py", "edit.py", "compose.py", "app.py", "doctor.py", "presets.py", "shotplan.py", "feelings.py", "reel.py",
+         "test_library.py",
+         "models/yunet.onnx", "models/YuNet-LICENSE.md", "models/sface.onnx", "models/SFace-LICENSE",
+         "models/emotion-ferplus-8.onnx", "models/FERPlus-LICENSE"]
 INSTALL = """# Installing media-autofilter on a client computer (Windows)
 
 1. Install Claude Code on the computer and sign in.

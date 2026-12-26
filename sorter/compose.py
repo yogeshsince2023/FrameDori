@@ -108,7 +108,11 @@ def _run(cmd, cwd=None):
     if done.returncode:
         raise RuntimeError(f"ffmpeg failed: {done.stderr.strip()[-600:]}")
 
-def render_plan(doc, folder, db, target, dest=None, fit="crop", overwrite=False, report=lambda msg: None):
+def render_plan(doc, folder, db, target, dest=None, fit="crop", overwrite=False, report=lambda msg: None, extras=None):
+    """extras (reel.py uses it; None = join the shots as they are): {"music": {"file", "start" (seconds into the track),
+    "volume" or None}, "sound": "music" | "mix", "captions_for": function(cuts, width, height) -> ASS text or None}.
+    "music" drops the shots' own sound; "mix" keeps it and ducks the music under speech. Captions are burned in."""
+    extras = extras or {}
     if fit not in ("crop", "blur"):
         raise ValueError("fit must be crop or blur")
     target = Path(target).resolve()
@@ -136,16 +140,38 @@ def render_plan(doc, folder, db, target, dest=None, fit="crop", overwrite=False,
             _run(_cut_command(c, w, h, fit, seg))
             names.append(seg.name)
         (work / "list.txt").write_text("".join(f"file '{n}'\n" for n in names), encoding="utf-8")
-        report("joining and levelling the sound")
-        join = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c:v", "copy"]
-        join += ["-af", NORM, "-c:a", "aac", "-b:a", "192k"] if any_audio else ["-an"]
+        music, ass = extras.get("music"), None
+        if extras.get("captions_for"):
+            ass = extras["captions_for"](cuts, w, h)
+            if ass:
+                (work / "captions.ass").write_text(ass, encoding="utf-8")   # `ass=captions.ass` is read from `work`: no path to escape
+        mixed = bool(music) and extras.get("sound") == "mix" and any_audio
+        report("joining" + (", adding the music" if music else "") + (" and the captions" if ass else "")
+               + (" and levelling the sound" if any_audio or music else ""))
+        join = ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", "list.txt"]
+        graph = []
+        if music:
+            join += ["-ss", f"{music['start']:.3f}", "-i", music["file"]]
+            vol = music.get("volume") or (0.18 if mixed else 0.8)
+            bed = (f"[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{total:.3f},asetpts=PTS-STARTPTS,volume={vol},"
+                   f"afade=t=in:d=0.5,afade=t=out:st={max(total - 2, 0):.3f}:d={min(2, total):.3f}")
+            graph.append(f"[0:a]asplit[o][k];{bed}[m];[m][k]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[md];"
+                         f"[o][md]amix=inputs=2:duration=first:normalize=0,{NORM}[a]" if mixed else f"{bed},{NORM}[a]")
+        elif any_audio:
+            graph.append(f"[0:a]{NORM}[a]")
+        if ass:
+            graph.append("[0:v]ass=captions.ass[v]")
+        join += ["-filter_complex", ";".join(graph)] if graph else []
+        join += ["-map", "[v]" if ass else "0:v", "-c:v", *(["libx264", "-crf", "18", "-preset", "fast", "-pix_fmt", "yuv420p"] if ass else ["copy"])]
+        join += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if (music or any_audio) else ["-an"]
         _run(join + ["-movflags", "+faststart", str(part)], cwd=work)
         # a render that "succeeds" with a wrong or empty file must not pass silently
         got = library.probe(part)
+        has_sound = bool(music) or any_audio
         if (got["width"], got["height"]) != (w, h) or abs(got["duration"] - total) > 0.5 + 0.05 * len(cuts) \
-                or bool(got["has_audio"]) != any_audio:
+                or bool(got["has_audio"]) != has_sound:
             raise RuntimeError(f"Output check failed: {got['width']}x{got['height']}, {got['duration']:.1f} s, "
-                               f"audio {bool(got['has_audio'])}; expected {w}x{h}, {total:.1f} s, audio {any_audio}")
+                               f"audio {bool(got['has_audio'])}; expected {w}x{h}, {total:.1f} s, audio {has_sound}")
         os.replace(part, target)
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -156,6 +182,8 @@ def render_plan(doc, folder, db, target, dest=None, fit="crop", overwrite=False,
                    capture_output=True, creationflags=library.FLAGS)
     silent = [c.name for c in cuts if not c.has_audio]
     return {"output": str(target), "destination": plan["destination"], "pixels": f"{w}x{h}", "fit": fit,
-            "shots": len(cuts), "seconds": round(got["duration"], 1), "audio": "kept, levelled to -14 LUFS" if any_audio else "none",
+            "shots": len(cuts), "seconds": round(got["duration"], 1),
+            "audio": ("music, with the shots' sound under it" if mixed else "music only" if music
+                      else "kept, levelled to -14 LUFS") if has_sound else "none", "captions_burned_in": bool(ass),
             "silent_sources": silent, "crop_aimed_at_face": sum(c.aimed for c in cuts),
             "preview": str(preview) if preview.is_file() else None}

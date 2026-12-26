@@ -191,6 +191,7 @@ After copying, reply with each folder as a clickable link (its `path`), its `cop
 | `--min-len 15 --max-len 60` | Video length in seconds |
 | `--audio yes\|no` | Videos with or without a sound track (photos match neither) |
 | `--people none\|solo\|group` | 0, exactly 1, or 2+ faces found |
+| `--feeling Happy\|Excited\|Surprised\|Sad\|Angry\|Calm` | Files marked with that feeling (run `feelings` first, see below) |
 | `--since 2024-05-01 --until 2024-05-31` | Capture date from EXIF or video metadata, else the file date |
 | `--name text` | Path contains text (subfolder or file name) |
 | `--limit N` | `find` only. Default 200. `total` always gives the full count |
@@ -226,7 +227,7 @@ RUN cli.py shots "<folder>" --trip Manali --dest 9:16 --seconds 30            # 
 RUN cli.py smiles "<folder>" "<video>" [--sensitivity strict|balanced|loose] [--apply]
 ```
 
-- Groups: `theme`, `mood`, `expression`, `custom`. Within one group a clip matches any listed name; across groups it must match all. Only the user's own (confirmed) tags count.
+- Groups: `theme`, `mood`, `expression`, `custom`. Within one group a clip matches any listed name; across groups it must match all. Only confirmed tags count: the user's own, and the automatic feelings that `feelings` saves (below).
 - **Tags are the user's.** Do not invent a mood, theme or facial expression for a clip. If the user asks you to suggest tags from what you can see, say they are your suggestions and add them only after the user agrees.
 - A plan is bookkeeping, not an editor's taste: rows are ranked by marked moments, tags, shape fit (`fits 9:16 natively`), audio and resolution, and every row says why. It never claims a shot is "best". If the footage is too short it says `Short by N s`: tell the user, do not pad it.
 - Every clip must be scanned first (`scan`), and `file` must be a path `find` shows. Plans use videos only.
@@ -236,9 +237,30 @@ RUN cli.py smiles "<folder>" "<video>" [--sensitivity strict|balanced|loose] [--
 - **`trips`** saves a named run of days (`--start` and/or `--end`, `YYYY-MM-DD`, end inclusive). `--trip NAME` on `find`, `shots` and the other filter commands applies those days as the capture-date filter; `--since`/`--until` given with it win.
 - **`smiles`** is a prototype: it compares mouth width to eye distance on faces the library already found, against the same clip's own median. The thresholds are placeholders and are not validated on real footage. Without `--apply` it only shows the result; with `--apply` it saves *suggested* "Smiling" tags that no filter or plan reads until the user confirms by tagging the range. Say it is a suggestion, never a fact about the person.
 - **Subtitle files:** `edit.py subs words.json --out clip.srt [--format srt|vtt] [--trim START END] [--words-per-line N] [--overwrite]` turns a transcript made by `edit.py transcribe` into SRT or WebVTT. The Android app can import that file into a video's Transcript (search, play a line, save a line as a moment).
-- Not available: automatic choice of themes or scenes from the picture, expression detection beyond the smile prototype, and any link to Drive, Notion, Buffer, Descript, vidIQ or a video-editing service. If the user wants the plan elsewhere, hand over the JSON or CSV file (the phone also writes a board CSV that Notion, Sheets or Airtable can import, and a plain posting checklist).
+- Not available: automatic choice of themes or scenes from the picture, expression detection beyond the smile prototype and the face feelings below, and any link to Drive, Notion, Buffer, Descript, vidIQ or a video-editing service. If the user wants the plan elsewhere, hand over the JSON or CSV file (the phone also writes a board CSV that Notion, Sheets or Airtable can import, and a plain posting checklist).
 - **Where to put plans.** Write them to a folder of their own, for example `<project>/plans/<title>-<date>.json`, never inside the raw footage folder and never into a shared Google Drive folder the user did not make for it (the raw folder is the source of truth and a shared folder is not ours to write to). To share, the user copies the file. A plan from the phone is imported the same way: put it in that folder and run `shots-check` against the footage folder.
 - **Interface version.** The plan file says `"schema": "framedori.shotplan", "version": 1`. `shots-check` refuses a newer version instead of guessing. If a later version adds a field, older readers must ignore fields they do not know and never drop the ones they do.
+
+## Feelings, music videos and captions
+
+For "sort these 1000 clips by feeling", "find the happy ones for Reels", "make a video from these clips and this song, with captions". Everything runs on this computer: no upload and no connector. The one model added for this is FER+ (`models/emotion-ferplus-8.onnx`, 35 MB, Apache-2.0). Nothing here changes or moves a source file.
+
+```bash
+RUN cli.py feelings "<folder>" [--no-energy]                                  # after scan: marks every file, prints counts
+RUN cli.py find "<folder>" --feeling Happy --preset reels                     # feeling, person and shape combine like any filter
+RUN cli.py export "<folder>" --to "<out>" --feeling Sad --by person/feeling/ratio
+RUN cli.py reel "<folder>" --music "<song or folder of songs>" [--video FILE ...] [filters] [--dest 9:16] [--seconds 30] [--track NAME]
+        [--style bold|clean|pop|karaoke|label|soft|type] [--captions none|speech] [--language auto|en|hi] [--keep-sound]
+        [--title TEXT] [--fit crop|blur] [--out FILE.mp4] [--plan-only plan.json] [--overwrite]
+RUN cli.py reel-brief "<folder>" --music "<song or folder>" --out "<dir>" [same selection options] [--listen]
+RUN cli.py reel-render "<folder>" "<edit.json>" --music "<song or folder>" --out FILE.mp4 [--no-snap] [--overwrite]
+```
+
+- **Feelings are estimates, not facts.** Happy, Surprised, Sad and Angry come from the stored faces: a file gets a feeling when it is at least 35% of what its faces show on average (up to 24 faces per file). A neutral face, a turned-away face or a tiny face gets nothing. Excited and Calm are relative: the louder and busier videos of the folder get Excited, the quietest and stillest get Calm, and that needs at least 8 videos. They are saved as automatic tags (`mood` group) and never replace a tag the user made. Run `feelings` again after a re-scan. If the model file is missing, only Excited and Calm are worked out and the answer says so.
+- **`reel`** cuts the chosen videos (`--video` repeated, or whatever the filters match; photos are not used) to the beat of the song. The beat comes from the sound alone and assumes a steady tempo: a song that speeds up or slows down drifts, and the answer carries a note when no clear beat was found. Every shot is a whole number of beats long (about 3.5 s), shots follow the order the clips were filmed, and the best-scoring clips are kept when there are too many. Frames are aimed at the main face. With a folder of songs the best fit for the length is used unless `--track` names one. The video is a new file in `<folder>/edited/` unless `--out` is given; an existing file is never replaced without `--overwrite`.
+- **Captions.** Seven looks: `clean`, `bold`, `pop` (one word at a time), `karaoke`, `label`, `soft`, `type` (typewriter). `--captions speech` writes what people say in the clips (faster-whisper "base", English or Hindi, on this computer) and keeps their voices under the song; the first run of a clip takes a while and is then remembered. `--title` shows a heading for the first 3 seconds in the same look. Hindi uses Nirmala UI. There are no lyrics captions: words come from speech or from text Claude writes.
+- **Claude edits it (the user's own Claude plan, no API key).** `reel-brief` writes three files to `--out`: `brief.md` (what the song is, its beat, the caption looks, the exact format to send back), `clips.json` (each clip: length, shape, sound, the user's tags, marked moments, and with `--listen` the first 30 seconds of speech) and `draft.json` (the app's own edit to start from). Read `brief.md` and `clips.json`, write `edit.json` as the brief says (which part of which clip, in what order, captions with their own text and look, a title), then run `reel-render`. It moves every cut onto the beat unless `--no-snap`, then renders. When the user asks you to edit the video yourself, do all three steps and check the preview image it writes.
+- Not available: choosing shots by what the picture shows, captions from song lyrics, the larger speech model (Whisper small was not downloaded), and anything that leaves this computer. Only synthetic click tracks, synthetic speech and stock footage were tried: tell the user to check the first real result before posting it.
 
 ## Google Drive and other cloud folders
 

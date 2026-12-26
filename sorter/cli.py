@@ -6,7 +6,8 @@ python sorter/cli.py name   <folder> <person> <new name>
 python sorter/cli.py match  <folder> <photo> <name>   (name the person whose face is in <photo>)
 python sorter/cli.py merge  <folder> <person> --into <person>
 python sorter/cli.py find   <folder> [filters] [--limit N]
-python sorter/cli.py export <folder> --to DIR [filters] [--by ratio|person|person/ratio] [--link]
+python sorter/cli.py feelings <folder> [--no-energy]   (find happy / sad / surprised / angry faces; excited / calm by sound and motion)
+python sorter/cli.py export <folder> --to DIR [filters] [--by ratio|person|feeling, joined with /, e.g. person/feeling/ratio] [--link]
 python sorter/cli.py sort   <folder> [filters] [--rule P=SHAPES] [--also P=SHAPES] [--platforms a,b] [--dry-run]
                                    [--type video|photo|all] [--keep-duplicates] [--keep-low-quality] [--watch SECONDS]
 python sorter/cli.py tag    <folder> <file> [--add NAME] [--remove NAME] [--group theme|mood|expression|custom] [--start S --end S]
@@ -16,6 +17,11 @@ python sorter/cli.py shots  <folder> [filters] [--dest 9:16,16:9] [--seconds 30]
 python sorter/cli.py shots-check <folder> <plan.json>   (does this plan still fit the files here? missing media is reported)
 python sorter/cli.py shots-render <folder> <plan.json> --out file.mp4 [--dest 9:16] [--fit crop|blur] [--overwrite]
                                    (cut the plan's shots, frame them for the destination, join them into one video)
+python sorter/cli.py reel   <folder> --music FILE|FOLDER [filters] [--video FILE] [--seconds 30] [--dest 9:16] [--style bold]
+                                   [--captions none|speech] [--language auto|en|hi] [--keep-sound] [--title TEXT]
+                                   [--out FILE.mp4 | --plan-only FILE.json]   (one video from clips + a song: cuts on the beat, captions)
+python sorter/cli.py reel-brief  <folder> --music FILE|FOLDER --out DIR [filters]   (a brief for Claude, who sends back an edit)
+python sorter/cli.py reel-render <folder> <edit.json> --music FILE|FOLDER --out FILE.mp4   (make the video from Claude's edit)
 python sorter/cli.py smiles <folder> <video> [--sensitivity strict|balanced|loose] [--apply]   (suggest Smiling ranges; prototype)
 python sorter/cli.py trips  <folder> [add TITLE --start YYYY-MM-DD --end YYYY-MM-DD [--notes TEXT]] [delete TITLE|ID]
                                    (a named run of days; then any filtered command takes --trip TITLE)
@@ -34,7 +40,10 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compose
+import feelings
+import edit
 import library
+import reel
 import shotplan
 
 def out(data):
@@ -85,6 +94,7 @@ def filter_args(parser):
     f.add_argument("--until", help="capture date YYYY-MM-DD (inclusive)")
     f.add_argument("--trip", help="a trip saved with `trips add` (its days; --since/--until given here win)")
     f.add_argument("--name", help="text the file path contains")
+    f.add_argument("--feeling", choices=list(library.FEELINGS), help="files marked with this feeling (run `feelings` first)")
 
 def query(db, a):
     people = [person_id(db, p) for p in a.person]
@@ -99,7 +109,7 @@ def query(db, a):
         kind=None if a.kind == "all" else a.kind,
         min_res=a.min_res, min_len=a.min_len, max_len=a.max_len,
         audio=None if a.audio is None else a.audio == "yes", count=a.count,
-        since=a.since, until=a.until, name=a.name)
+        since=a.since, until=a.until, name=a.name, feeling=a.feeling)
     return people, clause, args
 
 def presets_cmd(argv):
@@ -139,9 +149,38 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("scan", "people", "name", "merge", "find", "export", "sort", "match", "tag", "moment", "shots", "shots-check",
-                 "shots-render", "trips", "smiles"):
+                 "shots-render", "trips", "smiles", "feelings", "reel", "reel-brief", "reel-render"):
         s = sub.add_parser(name)
         s.add_argument("folder", type=Path, help="the source folder (its library is kept per folder)")
+        if name.startswith("reel"):
+            s.add_argument("--music", type=Path, required=True, metavar="FILE|FOLDER", help="a song, or a folder of songs")
+            s.add_argument("--out", type=Path, required=name != "reel", metavar="FILE.mp4" if name != "reel-brief" else "DIR",
+                           help="reel-brief: the folder for the brief; otherwise the video (reel: default <folder>/edited/reel-<time>.mp4)")
+            s.add_argument("--overwrite", action="store_true", help="replace --out if it exists")
+        if name in ("reel", "reel-brief"):
+            s.add_argument("--video", action="append", default=[], metavar="FILE",
+                           help="use exactly this indexed video (repeat); filters are then ignored")
+            s.add_argument("--track", metavar="NAME", help="with a folder of songs: use this one (default: the best fit for the length)")
+            s.add_argument("--dest", default="9:16", help="one of " + ", ".join(shotplan.DESTINATIONS) + " (default 9:16)")
+            s.add_argument("--seconds", type=float, help="length of the video (default: as long as the song allows, up to 90)")
+            s.add_argument("--language", choices=list(reel.LANGUAGES), default="auto", help="spoken language, for captions from speech")
+            filter_args(s)
+        if name == "reel":
+            s.add_argument("--style", choices=list(edit.THEME_NAMES), default="bold", help="caption look (default bold)")
+            s.add_argument("--captions", choices=["none", "speech"], default="none",
+                           help="speech = words from what people say (keeps their voices under the song)")
+            s.add_argument("--keep-sound", action="store_true", help="keep the clips' own sound under the song")
+            s.add_argument("--title", default="", help="a heading shown for the first 3 seconds")
+            s.add_argument("--fit", choices=["crop", "blur"], default="crop")
+            s.add_argument("--plan-only", type=Path, metavar="FILE.json", help="write the edit and stop: render it later with reel-render")
+        if name == "reel-brief":
+            s.add_argument("--listen", action="store_true", help="also write what is said in each clip's first 30 s (slow the first time)")
+        if name == "reel-render":
+            s.add_argument("plan", type=Path, help="an edit: a framedori.shotplan file with an \"edit\" block")
+            s.add_argument("--no-snap", action="store_true", help="keep the cut times as written instead of moving them onto the beat")
+        if name == "feelings":
+            s.add_argument("--no-energy", action="store_true",
+                           help="only read faces; skip the sound and motion pass that finds Excited and Calm")
         if name == "people":
             s.add_argument("--portraits", type=Path, help="also save each person's face as DIR/person_<id>.jpg")
             s.add_argument("--min-files", type=int, default=2,
@@ -220,7 +259,8 @@ def main(argv=None):
             s.add_argument("--best", action="store_true", help="sharpest videos first")
         if name == "export":
             s.add_argument("--to", type=Path, required=True)
-            s.add_argument("--by", choices=["ratio", "person", "person/ratio"],
+            s.add_argument("--by", choices=["ratio", "person", "person/ratio", "feeling", "feeling/ratio", "person/feeling",
+                                            "person/feeling/ratio"],
                            help="folder layout (default: person/ratio with --person, else ratio)")
             s.add_argument("--link", action="store_true",
                            help="hard links instead of copies: no extra disk space, but edits change the original")
@@ -265,6 +305,10 @@ def main(argv=None):
                     Path(item["portrait"]).write_bytes(r["portrait"])
                 result.append(item)
             return out(result)
+
+        if a.cmd == "feelings":
+            return out(feelings.analyse(db, lambda msg: print(msg, file=sys.stderr, flush=True), threading.Event(),
+                                        energy=not a.no_energy))
 
         if a.cmd == "name":
             pid = person_id(db, a.person)
@@ -333,6 +377,46 @@ def main(argv=None):
             try:
                 return out(compose.render_plan(doc, folder, db, a.out, a.dest, a.fit, a.overwrite,
                                                lambda msg: print(msg, file=sys.stderr, flush=True)))
+            except (OSError, ValueError, RuntimeError) as bad:
+                fail(str(bad))
+
+        if a.cmd in ("reel", "reel-brief"):
+            a.kind = "video"   # a video is made of videos
+            if a.seconds is not None and not a.seconds > 0:
+                fail("--seconds must be above zero.")
+            if a.video:
+                rows = [db.execute("SELECT * FROM video WHERE path=?", (indexed_file(db, folder, v)["path"],)).fetchone() for v in a.video]
+                rows = [r for r in rows if r["kind"] == "video"]
+            else:
+                _, clause, args = query(db, a)
+                rows = db.execute("SELECT * FROM video" + clause + " ORDER BY path", args).fetchall()
+            say = lambda msg: print(msg, file=sys.stderr, flush=True)
+            try:
+                doc, track, grid = reel.prepare(
+                    db, folder, rows, a.music, a.dest, a.seconds, a.track, getattr(a, "style", "bold"), getattr(a, "captions", "none"),
+                    reel.LANGUAGES[a.language], getattr(a, "keep_sound", False), getattr(a, "title", ""), getattr(a, "fit", "crop"))
+                shots = doc["plans"][0]
+                if a.cmd == "reel-brief":
+                    return out({**reel.brief(rows, folder, db, track, grid, a.dest, a.seconds, a.out, doc, a.listen,
+                                             reel.LANGUAGES[a.language], say), "track": track.name, "bpm": grid["bpm"]})
+                if a.plan_only:
+                    write_text(a.plan_only, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+                    return out({"plan": str(a.plan_only.resolve()), "track": track.name, "bpm": grid["bpm"],
+                                "shots": len(shots["shots"]), "seconds": shots["total_ms"] / 1000, "notes": shots["notes"]})
+                target = a.out or folder / "edited" / f"reel-{time.strftime('%Y%m%d-%H%M%S')}-{a.dest.replace(':', 'x')}.mp4"
+                return out({**reel.render(doc, folder, db, target, a.music, None, a.overwrite, say), "notes": shots["notes"]})
+            except (OSError, ValueError, RuntimeError) as bad:
+                fail(str(bad))
+
+        if a.cmd == "reel-render":
+            try:
+                doc = json.loads(a.plan.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError) as bad:
+                fail(f"Cannot read {a.plan}: {bad}")
+            try:
+                moved = 0 if a.no_snap else reel.snap(doc, folder, db)
+                return out({**reel.render(doc, folder, db, a.out, a.music, None, a.overwrite,
+                                          lambda msg: print(msg, file=sys.stderr, flush=True)), "cuts_moved_onto_the_beat": moved})
             except (OSError, ValueError, RuntimeError) as bad:
                 fail(str(bad))
 
