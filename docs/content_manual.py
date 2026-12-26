@@ -379,7 +379,7 @@ BLOCKS = [
     ]),
 
     ("h1", "Plans, joined videos and transcripts (0.10 preview)"),
-    ("note", "Not tested", "These features are new. On the phone (Find My Photos 0.9.0 and 0.10.0) the tags, moments, plans and the editor's seeking were tried on one phone with test clips only; the joined-video maker, the reshape and cut-out editor and the subtitle import of 0.10.0 have not been run on a phone yet. On Windows the commands below are in the source and in the Claude skill; the packaged Windows zip was not rebuilt, so they are not in version 1.2.0 of the zip. None of it was tried on real client footage or real faces. Try it on copies first."),
+    ("note", "Not tested", "These features are new. On the phone (Find My Photos 0.9.0 and 0.10.0) the tags, moments, plans and the editor's seeking were tried on one phone with test clips only; the joined-video maker, the reshape and cut-out editor and the subtitle import of 0.10.0 were run on one phone with test clips only (a .vtt subtitle file and a Drive video in a plan were not tried). On Windows the commands below are in the source and in the Claude skill; the packaged Windows zip was not rebuilt, so they are not in version 1.2.0 of the zip. None of it was tried on real client footage or real faces. Try it on copies first."),
     ("p", "Your original photos and videos are never changed or moved by any of this. Everything below reads them and writes new files."),
     ("h2", "Marking the good parts"),
     ("ul", [
@@ -438,7 +438,7 @@ BLOCKS = [
         ["Windows build", "Not signed (SmartScreen warns). No installer with a Start-menu entry yet: unzip and run. FFmpeg is not bundled. The graphics card is not used; all work runs on the processor."],
         ["Mac", "Not built and not tested."],
         ["Editing", "One fixed crop per clip, no jump cuts, no voice-over, no built-in music library. Loudness lands between -14 and -16 LUFS on short clips."],
-        ["Android", "Preview only. Photos and videos. Signed with a test key. About 21 MB. The 0.10.0 features (joined videos, reshape and cut-out, subtitle import) have not been run on a phone yet."],
+        ["Android", "Preview only. Photos and videos. Signed with a test key. About 21 MB. The 0.10.0 features (joined videos, reshape and cut-out, subtitle import) were tried on one phone with test clips only."],
         ["Plans and joined videos", "Nothing picks themes or scenes from the picture, so tags are yours. The phone has no speech recognition. The smile check is a prototype. There is no link to Google Drive (private folders), Notion, Buffer or an editing service; plans leave as files. HDR and 10-bit video is turned into 8-bit without tone mapping on Windows."],
         ["Other AI tools", "Codex, Cursor and Antigravity instructions exist but were not tested on those tools."],
     ], [2.7, 9.3]),
@@ -526,6 +526,6 @@ BLOCKS = [
         ["Android 0.4.1", "21 December 2026", "Photos scanned earlier get their true shape from the original in the background after the update (once, retried if a source is unavailable); faces and names are kept. Custom shapes on Windows now match within 3% like the phone."],
         ["Android 0.5.0 to 0.8.8", "21 December 2026", "Videos in the library with duration and shape filters, a photo editor, a video trim editor, saved filter presets, face search in videos."],
         ["Android 0.9.0", "23 December 2026", "Tags, moments, trips, a smile-suggestion prototype, and shot plans exported as CSV and JSON. Windows source gets the same tags, moments and plan commands."],
-        ["Android 0.10.0 (source and APK, preview)", "23 December 2026", "Reshape and cut out a middle part, one video from a plan, subtitle import with searchable transcripts, board CSV and posting checklist. Windows source (not in the packaged zip): `shots-render`, `edit.py subs`, `trips` and `smiles`. Not yet run on a phone."],
+        ["Android 0.10.0 (source and APK, preview)", "23 December 2026", "Reshape and cut out a middle part, one video from a plan, subtitle import with searchable transcripts, board CSV and posting checklist. Windows source (not in the packaged zip): `shots-render`, `edit.py subs`, `trips` and `smiles`. The Android parts were tried on one phone with test clips only."],
     ], [2.2, 3, 7]),
 ]

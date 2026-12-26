@@ -58,7 +58,7 @@ BLOCKS = [
          "Not tested on those tools."],
         ["**D. Android app (preview)**", "Scan a shared Google Drive folder on a phone and find your own photos with a selfie.",
          "Event guests who need to find themselves in hundreds of photos.", "Android 10 or newer, a free Google Drive API key.",
-         "Preview. It builds and opens, but face matching and Drive access have not been run on a phone yet."],
+         "Preview. It was tried on one phone (face matching, a Drive folder, tags, plans and joined videos) with test media only."],
     ], [2.2, 4, 2.6, 3, 3.4]),
     ("note", "Tip", "If you are not sure, install **Option A**. It is a single folder you can unzip and run."),
 
@@ -201,7 +201,7 @@ BLOCKS = [
     ("note", "Not tested", "This route has not been tried on Codex, Cursor or Antigravity. The commands underneath are the same, so it should work, but confirm with a small folder first."),
 
     ("h1", "Option D: install the Android app (preview)"),
-    ("note", "Not tested", "The Android app is version 0.10.0. Version 0.9.0 was tried on one phone (scan, people, tags, moments, plans, trimming) with test clips, and 0.4.1 on one phone with a Drive folder. The 0.10.0 additions (joined videos, reshape and cut-out, subtitle import) have not been run on a phone yet. Other phone models, low-memory phones and a full Google Drive rescan are not tested. Treat it as a preview."),
+    ("note", "Not tested", "The Android app is version 0.10.0. Version 0.9.0 was tried on one phone (scan, people, tags, moments, plans, trimming) with test clips, and 0.4.1 on one phone with a Drive folder. The 0.10.0 additions (joined videos, reshape and cut-out, subtitle import) were also tried on one phone with test clips; a .vtt subtitle file and a Drive video in a plan were not tried. Other phone models, low-memory phones and a full Google Drive rescan are not tested. Treat it as a preview."),
     ("h2", "What it does"),
     ("p", "The person pastes the link of a Google Drive folder that has been shared with \"Anyone with the link\". The app lists the photos, downloads them one at a time, and keeps only a small thumbnail and a face fingerprint for each. "
           "It does not keep the photos, so the whole folder (for example 33 GB) never has to fit on the phone. Then the user takes a selfie, or picks photos of themselves, and the app shows every photo they appear in."),

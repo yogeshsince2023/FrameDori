@@ -22,7 +22,7 @@ Pure Kotlin + Android Views app (`android.useAndroidX=false`) with on-device Ope
 | 0.8.7 | 18 | Single Info button in top bar, removed unnecessary overflow menu (`Next`/`Prev`/`Zoom`), Edit routes videos to `VideoEditorDialog`, loading spinner in `PhotoEditorDialog` | 20,951,768 | `CCF267600F49DCE0BACE5FA95B49AF73BB36D4A6C66E951C13BDBA15B8A288E3` |
 | 0.8.8 | 19 | Periodic video face recognition (`Scan videos for faces` in Find me, YuNet+SFace on sampled keyframes, photo+video match counts) | 20,955,544 | `2D47247C349C2FFD3923C197DE2DB959C29A1A2CE03E66A4B0AE7EF0852510C1` |
 | 0.9.0 | 20 | Tags, moments, trips, smile-suggestion prototype, shot planner with CSV/JSON export (DB v7, additive) | 21,018,908 | `2AD5F7F49FB4C0F10CC7AD6E22ADD8B51D7A16E598C13A615E1A8244EADAAFC4` |
-| 0.10.0 | 21 | Reshape and cut out a middle part in the video editor, "Make video from this plan", subtitle import (`.srt`/`.vtt`) with searchable transcripts, board CSV and posting checklist in plan export (DB v8, additive). Not yet run on a phone | 21,067,220 | `7B044ACB4215ECB75DCF58EFD3FECD1DDB8C37CBA435B9701EDAA39C29ED88B` |
+| 0.10.0 | 21 | Reshape and cut out a middle part in the video editor, "Make video from this plan", subtitle import (`.srt`/`.vtt`) with searchable transcripts, board CSV and posting checklist in plan export (DB v8, additive). Run on one phone with synthetic clips on 2026-12-26 (see `PROGRESS.md`) | 21,067,220 | `7B044ACB4215ECB75DCF58EFD3FECD1DDB8C37CBA435B9701EDAA39C29ED88B` |
 
 ## Build & Verify
 
@@ -60,7 +60,7 @@ No device was attached via `adb devices` during this build session. Before publi
 5. Video: grant/deny `READ_MEDIA_VIDEO`, verify All/Photos/Videos filters, duration badges, playback controls, frame capture, streaming export, and lossless trim/mute/rotate copy export.
 6. Photo editor: crop, rotate, flip, sliders, watermark, Before/After, undo/redo, save copy (verify original untouched).
 7. Accessibility & rotation: TalkBack labels, ≥ 48 dp touch targets, large text, rotation restore by source+ID.
-8. 0.10.0 (all still pending on a device; use disposable clips): install over 0.9.0 and check the index, tags and moments survive (DB v7 → v8); Edit on a video with "Remove the selected part" and each "Frame as" shape, then `ffprobe` the copy (size, length, sound, and that a clip recorded with a rotation tag is upright); "Make video from this plan" for two destinations, including a silent clip and a Drive item; import a `.srt` and a `.vtt` into a video's Transcript, search it, play a line, save a line as a moment, then search the Library by a spoken word; Export files writes four files and they open in a spreadsheet.
+8. 0.10.0 (run on one phone with synthetic clips on 2026-12-26 and passed, except a `.vtt` import, a Drive item in a plan and opening the CSV files in a spreadsheet, which are still pending; use disposable clips): install over 0.9.0 and check the index, tags and moments survive (DB v7 → v8); Edit on a video with "Remove the selected part" and each "Frame as" shape, then `ffprobe` the copy (size, length, sound, and that a clip recorded with a rotation tag is upright); "Make video from this plan" for two destinations, including a silent clip and a Drive item; import a `.srt` and a `.vtt` into a video's Transcript, search it, play a line, save a line as a moment, then search the Library by a spoken word; Export files writes four files and they open in a spreadsheet.
 
 ## Rollback
 
